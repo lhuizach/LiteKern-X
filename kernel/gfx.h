@@ -64,6 +64,12 @@ void gfx_darken(struct gfx_surface *s, int x, int y, int w, int h, uint32_t alph
 void gfx_blit(struct gfx_surface *dst, int dx, int dy,
               const struct gfx_surface *src, int sx, int sy, int w, int h);
 
+/* gfx_blit of src's top-left w x h to (dx, dy), as the contents of a
+ * box_w x box_h box there: what falls outside its two bottom corners (radius
+ * r) is left as dst had it, the edge anti-aliased. */
+void gfx_blit_rounded_bottom(struct gfx_surface *dst, int dx, int dy, const struct gfx_surface *src,
+                             int w, int h, int box_w, int box_h, int r);
+
 /* Composite a w x h ARGB image onto dst at (dx, dy) using its alpha. */
 void gfx_blit_alpha(struct gfx_surface *dst, int dx, int dy,
                     const uint32_t *argb, int w, int h, int stride);

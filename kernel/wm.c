@@ -766,16 +766,15 @@ void wm_draw_one(struct gfx_surface *dst, int ox, int oy, struct wm_window *w, s
     if (hv.s.w)
         draw_header(&hv, w, r, live);
 
-    /* The content, its bottom corners rounded over the window background. */
+    /* The content, its bottom corners rounded over the frame and what's behind. */
     struct gfx_rect c = content_rect(w, r);
     int cw = c.w < w->content.w ? c.w : w->content.w, ch = c.h < w->content.h ? c.h : w->content.h;
-    if (ri) {
+    if (ri && (cw < c.w || ch < c.h)) {     /* only where the content falls short */
         struct gfx_view bv = gfx_view_clip(&v, (struct gfx_rect){ c.x, c.y + c.h - ri, c.w, ri });
         if (bv.s.w)
             gfx_fill_round_rect(&bv.s, c.x - bv.ox, c.y + c.h - 2 * ri - bv.oy, c.w, 2 * ri, ri, t->window_bg);
     }
-    gfx_blit(dst, c.x - ox, c.y - oy, &w->content, 0, 0, cw, ch - ri);
-    gfx_blit(dst, c.x + ri - ox, c.y + ch - ri - oy, &w->content, ri, ch - ri, cw - 2 * ri, ri);
+    gfx_blit_rounded_bottom(dst, c.x - ox, c.y - oy, &w->content, cw, ch, c.w, c.h, ri);
     if (cw < c.w)       /* never bigger than the buffer, but keep it tidy */
         gfx_fill_rect(dst, c.x + cw - ox, c.y - oy, c.w - cw, c.h, t->window_bg);
 }

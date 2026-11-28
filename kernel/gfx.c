@@ -176,6 +176,39 @@ void gfx_round_corners(struct gfx_surface *s, int x, int y, int w, int h, int r,
     round_shape(s, x, y, w, h, r, outside, 255, SHAPE_OUTSIDE);
 }
 
+void gfx_blit_rounded_bottom(struct gfx_surface *dst, int dx, int dy, const struct gfx_surface *src,
+                             int w, int h, int box_w, int box_h, int r)
+{
+    if (r > box_w / 2)
+        r = box_w / 2;
+    if (r > box_h / 2)
+        r = box_h / 2;
+    if (r > AA_MAX_R)
+        r = AA_MAX_R;
+    if (w > src->w)
+        w = src->w;
+    if (h > src->h)
+        h = src->h;
+    int straight = box_h - r < h ? box_h - r : h;
+    gfx_blit(dst, dx, dy, src, 0, 0, w, straight);
+    if (r <= 0)
+        return;
+    cov_build(r);
+    for (int y = straight < 0 ? 0 : straight; y < h && y < box_h; y++) {
+        int middle = (w < box_w - r ? w : box_w - r) - r;
+        if (middle > 0)
+            gfx_blit(dst, dx + r, dy + y, src, r, y, middle, 1);
+        for (int x = 0; x < w && x < box_w; x++) {
+            if (x == r && x < box_w - r)
+                x = box_w - r;          /* past the middle, to the right corner */
+            if (x >= w)
+                break;
+            int px = x < r ? x : box_w - 1 - x;
+            put(dst, dx + x, dy + y, src->px[y * src->stride + x], cov_tab[box_h - 1 - y][px]);
+        }
+    }
+}
+
 struct gfx_surface gfx_sub(const struct gfx_surface *s, struct gfx_rect r)
 {
     r = gfx_rect_intersect(r, (struct gfx_rect){ 0, 0, s->w, s->h });
