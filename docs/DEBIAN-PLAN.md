@@ -151,7 +151,7 @@ Debian has `netsurf-fb` 3.10, but it won't have LiteKern X's window surface. So 
 
 ## Stage 2 results (28 Nov 2026)
 
-`foot` 1.13.1, a terminal, runs in a LiteKern X window in the stage 1 VM.
+`foot` 1.13.1, a terminal, runs in a LiteKern X window in the stage 1 VM. The owner tried it with their own mouse and keyboard: it worked fine.
 
 ### How it works
 
@@ -203,7 +203,7 @@ Tested in the VM with screenshots and the virtual mouse and keyboard. There is n
 ## Progress
 
 - [x] 1. Debian in a VM (problems 3 to 7 still open)
-- [ ] 2. One Linux app in a window
+- [x] 2. One Linux app in a window (limits above)
 - [ ] 3. Normal use of Linux apps
 - [ ] 4. The Eee PC
 - [ ] 5. Other PCs and an installer
