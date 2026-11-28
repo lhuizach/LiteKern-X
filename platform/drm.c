@@ -161,14 +161,27 @@ static int nclips;
  * A 64x64 buffer given to the CRTC (CURSOR2: with its click point, which
  * virtual GPUs need to show it as the PC's own pointer). Moving it is one
  * call and redraws nothing. A driver without one (QEMU's bochs) says no on
- * the first try, and the pointer is drawn in software from then on. */
+ * the first try, and the pointer is drawn in software from then on. So it is
+ * on VirtualBox's graphics (vmwgfx), which has one but showed it beside the
+ * spot that clicks. */
 #define CURSOR_SIZE 64
 static int cursor_state;            /* 0 untried, 1 works, -1 none */
 static uint32_t cursor_handle, *cursor_px;
 static const uint32_t *cursor_img;  /* what's in it */
 
+static int card_is(const char *driver)
+{
+    char name[32] = "";
+    struct drm_version v = { .name_len = sizeof(name) - 1, .name = name };
+    return !ioctl(card, DRM_IOCTL_VERSION, &v) && !strcmp(name, driver);
+}
+
 static int d_cursor(const uint32_t *argb, int w, int h, int hot_x, int hot_y, int x, int y)
 {
+    if (!cursor_state && card >= 0 && card_is("vmwgfx")) {
+        kprintf("drm: vmwgfx: the pointer is drawn\n");
+        cursor_state = -1;
+    }
     if (cursor_state < 0)
         return -1;
     if (card < 0 || !crtc_id) {
