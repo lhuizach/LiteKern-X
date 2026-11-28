@@ -7,6 +7,9 @@
     "settings": "settings.png",
     "calculator": "calculator.png",
     "blocksmith": "blocksmith.png",
-    "browser": "browser.png"
+    "browser": "browser.png",
+    "probe": "probe.png",
+    "terminal": "terminal.png",
+    "editor": "editor.png"
   }
 }

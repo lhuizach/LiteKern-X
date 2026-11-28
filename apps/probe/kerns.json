@@ -1,6 +1,6 @@
 {
   "name": "Hardware Probe",
-  "icon": "",
+  "icon": "probe",
   "entry": "probe.lkx",
   "version": "0.1",
   "order": 4,

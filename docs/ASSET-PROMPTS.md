@@ -186,7 +186,7 @@ wsl python3 tools/cursor-check.py assets/cursors/arrow.png build/arrow-preview.p
 
 App icons are **48×48 RGBA PNGs**, like the cursors, and are converted at build time by `tools/icons2c.py`. They follow the **Adwaita** icon style (GNOME/Fedora), to match the desktop (`kernel/theme.c`). The 8-colour palette in §1 doesn't apply to them.
 
-`assets/icons/files.png` and `log.png` are placeholders drawn by `tools/icon-placeholders.py`. Replace either one by saving a PNG with the same name.
+`assets/icons/files.png` and `log.png` are placeholders drawn by `tools/icon-placeholders.py`. Replace either one by saving a PNG with the same name. `probe.png`, `terminal.png` and `editor.png` are drawn by `tools/make-icons-apps.py`.
 
 ### 4.1 Rules
 - **Canvas:** 48×48 RGBA PNG with a transparent background. The icon's body fits in about 40×40, centred, with 4 px of empty space around it.

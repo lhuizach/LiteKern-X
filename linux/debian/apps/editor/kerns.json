@@ -1,5 +1,6 @@
 {
   "name": "Text Editor",
+  "icon": "editor",
   "entry": "editor.lkx",
   "version": "1.0",
   "order": 51,

@@ -1,5 +1,6 @@
 {
   "name": "Terminal",
+  "icon": "terminal",
   "entry": "terminal.lkx",
   "version": "1.0",
   "order": 50,
