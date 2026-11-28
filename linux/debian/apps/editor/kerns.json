@@ -1,0 +1,8 @@
+{
+  "name": "Text Editor",
+  "entry": "editor.lkx",
+  "version": "1.0",
+  "order": 51,
+  "width": 760,
+  "height": 480
+}

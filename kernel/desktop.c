@@ -299,6 +299,14 @@ static int dock_up(void)        /* up enough to use */
     return started && reveal.x < FX(DOCK_H / 2);
 }
 
+/* Is the focused window one of app i's? (A Linux app can have more than
+ * one: platform/wayland/.) */
+static int in_front(int i)
+{
+    struct wm_window *w = wm_focused();
+    return w && wm_owner(w) == &builtin_apps[i];
+}
+
 static int dot_state(int i)     /* 0 closed, 1 minimised, 2 on screen, 3 focused */
 {
     struct wm_window *w = window_of(i);
@@ -306,7 +314,7 @@ static int dot_state(int i)     /* 0 closed, 1 minimised, 2 on screen, 3 focused
         return 0;
     if (wm_is_minimised(w))
         return 1;
-    return w == wm_focused() ? 3 : 2;
+    return in_front(i) ? 3 : 2;
 }
 
 /* Work out where everything in the dock should be, and let it move there. */
@@ -1360,7 +1368,7 @@ static void close_window(struct wm_window *w)
     if (a)
         kprintf("desktop: close %s\n", a->name);
     anim_close(w);
-    if (a)
+    if (a && app_win[app_index(a)] == w)
         app_win[app_index(a)] = 0;
     wm_destroy(w);
     dock_layout(0);
@@ -1370,6 +1378,14 @@ static void close_window(struct wm_window *w)
 void desktop_app_ended(const struct app *a, struct wm_window *w)
 {
     (void)a;
+    close_window(w);
+}
+
+void desktop_window_gone(struct wm_window *w, struct wm_window *next)
+{
+    const struct app *a = wm_owner(w);
+    if (a && next && app_win[app_index(a)] == w)
+        app_win[app_index(a)] = next;   /* first, so its dock icon stays put */
     close_window(w);
 }
 
@@ -1395,7 +1411,7 @@ static void dock_click(int i)
         launch(i, dock_icon_rect(i));
     else if (wm_is_minimised(w))
         restore_window(w);
-    else if (w == wm_focused())
+    else if (in_front(i))
         minimise_windows(&w, 1);
     else
         wm_focus(w);

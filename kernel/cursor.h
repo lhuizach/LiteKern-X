@@ -37,6 +37,11 @@ int cursor_y(void);
 /* 0 or -ENODEV if there is no cursor of that name. */
 int cursor_set_shape(const char *name);
 
+/* A pointer of an app's own (a Linux app on Debian, platform/wayland/):
+ * ARGB, straight alpha, at most 64 x 64, copied. argb = NULL: the arrow
+ * again. Nothing happens once the cursor is hidden. */
+void cursor_set_image(const uint32_t *argb, int w, int h, int hot_x, int hot_y);
+
 /* Put the cursor back on the screen's overlay (after something else used it). */
 void cursor_refresh(void);
 

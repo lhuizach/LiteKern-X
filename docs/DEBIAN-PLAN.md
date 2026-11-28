@@ -240,10 +240,48 @@ Limits:
 - If the shell crashes, an account's background programs run until it next starts.
 - Not tried: whether an account could set up SSH access to itself.
 
+### Part 2: app windows (28 Nov 2026)
+
+Tested with `mousepad` 0.5.10, a GTK 3 text editor, added to the app list as Text Editor. Installing it in the VM took 53 packages from deb.debian.org (19.5 MB; the owner said yes).
+
+How it works (`platform/wayland/wayland.c`):
+
+- A window shows the app's own title. Characters beyond ASCII show as `?`, except dashes.
+- An app can have more than one window. The first is the one the dock knows; if it closes and another stays, that one takes its place. Up to 4 more, and 8 windows in all on the desktop.
+- A window belonging to another (a dialog) opens over it, stays in front of it, and they minimise and come back together.
+- GTK 3 leaves its own frame off, so LiteKern X's is the only one.
+- A window can't be made smaller than the app allows. An app can ask to be maximised or minimised, except while the screen is locked.
+- The app chooses the pointer's shape while it's over its window, and can hide it. Up to 64x64. Over everything else it's LiteKern X's arrow.
+- **Close now asks and waits.** Before, an app still open 2 s after Close was stopped, which would have lost work while it asked whether to save. Now only an app that stops answering is stopped, after about 10 s.
+- An app's `wayland` file can add options after the program. The terminal uses it to keep the title "Terminal".
+
+Tested in the VM:
+
+- Title, typing, the "Save Changes" dialog (still there after 14 s), Cancel, Don't Save.
+- Clicking behind the dialog kept it in front. Minimising either window took both; the dock brought both back.
+- Maximise, restore, shrinking to the editor's smallest width.
+- A second document window; closing the first, the dock and typing carried over.
+- "Save As" fitted the screen and saved into the user's own folder, readable by that user only.
+- The text pointer; hidden while typing and back on moving; the arrow over the title bar.
+- With a password, locking with the dialog open: typing, a click on Don't Save, the wheel and Esc changed nothing. The editor crashing while locked left the lock screen in place.
+- A frozen editor was stopped about 10 s after Close.
+- 15 rounds of opening and closing both apps, with "Save As" each time: the shell's memory and open files stayed the same (31,312 KiB, 29 files), nothing left running.
+- `tests/linux/test-linux.sh` on Debian: 22 pass, and problem 6 still fails. Not run on WSL. There's still no automatic test of the Wayland build.
+
+Limits:
+
+- **Logging out, Shut Down and Restart lose unsaved work in Linux apps.** At log out an app gets about 3 s, then it's stopped even if it's asking whether to save.
+- Menus don't show yet (part 3). After clicking one, click back in the window.
+- Any dialog is treated as one that must be dealt with: its main window can't be brought in front of it.
+- Large dialogs fill most of the screen, and the dock covers their bottom edge. On the Eee PC's 1024x600 screen they're untested.
+- The maximised top bar shows the app's name, not the window's title.
+- Only `foot` and `mousepad` have been tried. Whether `mousepad` keeps its settings is unchecked.
+- The screen saver with a dialog open wasn't tried.
+
 ## Progress
 
 - [x] 1. Debian in a VM (problems 3 to 7 still open)
 - [x] 2. One Linux app in a window (limits above)
-- [ ] 3. Normal use of Linux apps (part 1 of 6 done)
+- [ ] 3. Normal use of Linux apps (parts 1 and 2 of 6 done)
 - [ ] 4. The Eee PC
 - [ ] 5. Other PCs and an installer

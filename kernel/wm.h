@@ -137,6 +137,9 @@ void wm_focus(struct wm_window *w);         /* to the front, keys go to it */
 void wm_set_minimised(struct wm_window *w, int minimised);
 void wm_set_maximised(struct wm_window *w, int maximised);
 void wm_move_resize(struct wm_window *w, struct gfx_rect r);
+/* The smallest the whole window may be resized to, from now on; a smaller
+ * one grows to it. */
+void wm_set_min_size(struct wm_window *w, int min_w, int min_h);
 /* Leave it out of the picture (and of the pointer) while an animation
  * draws it instead. */
 void wm_set_hidden(struct wm_window *w, int hidden);

@@ -116,8 +116,10 @@ static int start_linux_app(const struct app *a, struct wm_window *w, const char 
     fclose(f);
     program[strcspn(program, "\r\n")] = 0;
     *err = -ENOENT;
-    if (access(program, X_OK)) {
-        kprintf("lkx: %s: %s isn't installed\n", a->name, program);
+    char only[256];                     /* the program, without what follows it */
+    snprintf(only, sizeof(only), "%.*s", (int)strcspn(program, " "), program);
+    if (access(only, X_OK)) {
+        kprintf("lkx: %s: %s isn't installed\n", a->name, only);
         return 1;
     }
     struct proc *p = 0;
@@ -457,7 +459,9 @@ int lkx_schedule(void)
             continue;
 #ifdef LKX_WAYLAND
         if (p->wl) {
-            if (wlapp_turn(p->wl))
+            int over = wlapp_turn(p->wl);
+            p->win = wlapp_window(p->wl);   /* it may have closed its first window */
+            if (over)
                 ended(p);
             continue;
         }

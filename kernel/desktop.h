@@ -73,4 +73,8 @@ void desktop_handle_events(void);
 /* A ring 3 app ended (kernel/lkx.c): its window closes. */
 void desktop_app_ended(const struct app *a, struct wm_window *w);
 
+/* One window of a running app closed (a Linux app can have several). If it
+ * was the one the dock opens and brings back, `next` takes that place. */
+void desktop_window_gone(struct wm_window *w, struct wm_window *next);
+
 #endif

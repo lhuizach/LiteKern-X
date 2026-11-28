@@ -1,20 +1,33 @@
-/* LiteKern X on Debian — the shell as a Wayland compositor, as far as one
- * ordinary Linux app needs (docs/DEBIAN-PLAN.md, stage 2).
+/* LiteKern X on Debian — the shell as a Wayland compositor, as far as
+ * ordinary Linux apps need so far (docs/DEBIAN-PLAN.md, stages 2 and 3).
  *
  * wlroots 0.15 speaks the protocol; it doesn't get the screen or the input
- * devices. The shell keeps both: an app's picture is copied into its
- * LiteKern window (software only, wl_shm), and the window's events become
- * the app's keys and pointer.
+ * devices. The shell keeps both: each of an app's windows (an xdg
+ * "toplevel") is copied into a LiteKern window of its own (software only,
+ * wl_shm), and that window's events become the app's keys and pointer.
+ *
+ * The app's main window is the one LiteKern X opened for it: platform/lkx.c
+ * and the dock know the app by it. More windows (dialogs, a second document)
+ * are opened and closed here. A window that belongs to another (a dialog)
+ * stays in front of it, and they minimise together.
  *
  * Each app has a connection of its own (a socket pair, WAYLAND_SOCKET): no
  * socket is left for other programs to join, and an app's surfaces go to
- * its window and no other. Not yet: popups and menus, subsurfaces, copy and
- * paste, the app's own pointer shapes, a second window. */
+ * its windows and no others. Not yet: popups and menus, subsurfaces, copy
+ * and paste.
+ *
+ * wlroots' callbacks only note what happened. Windows are opened and closed
+ * in the app's turn (closing one is animated, which mustn't happen inside
+ * a callback). */
 #include "platform/wayland/wayland.h"
+#include "kernel/cursor.h"
+#include "kernel/desktop.h"
 #include "kernel/keymap.h"
 #include "kernel/lockscreen.h"
 #include "kernel/printk.h"
+#include "kernel/screen.h"
 #include "kernel/screensaver.h"
+#include "kernel/theme.h"
 #include "kernel/timing.h"
 
 #include <drm_fourcc.h>             /* libdrm-dev, as wlroots' headers use it */
@@ -37,34 +50,56 @@
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_seat.h>
+#include <wlr/types/wlr_server_decoration.h>
 #include <wlr/types/wlr_surface.h>
 #include <wlr/types/wlr_xdg_decoration_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
+#include <wlr/util/edges.h>
 #include <wlr/util/log.h>
 #include <xkbcommon/xkbcommon.h>
 
 #define APPS        8
+#define TOPS        8           /* windows an app has made, shown or not */
+#define EXTRA_MAX   4           /* of them, on screen besides the main one */
 #define FRAME_MS    16          /* a new frame may be drawn this long after the last one */
-#define CLOSE_MS    2000        /* told to close and still there: stopped (before a log-out gives up, 3 s) */
+#define CLOSE_MS    2000        /* no window to ask, told to end, still there: stopped */
 #define GONE_MS     2000        /* its connection gone and still there: stopped */
 #define HELD        32
+#define TILED       (WLR_EDGE_TOP | WLR_EDGE_BOTTOM | WLR_EDGE_LEFT | WLR_EDGE_RIGHT)
 /* Linux's mouse buttons (linux/input-event-codes.h clashes with kernel/input.h). */
 #define EV_BTN_LEFT   0x110
 #define EV_BTN_RIGHT  0x111
 #define EV_BTN_MIDDLE 0x112
 
+struct wlapp;
+
+/* One of an app's windows. */
+struct top {
+    int used;
+    struct wlapp *app;
+    struct wlr_xdg_surface *xdg;        /* NULL once the app has destroyed it */
+    struct wm_window *win;              /* where it's shown; NULL: nowhere yet */
+    int mapped, active, shown, refused;
+    int retitle, ask_maximise, ask_minimise, hung;
+    int was_minimised, sent_maximised;
+    int user_sized;                     /* resized here: its size no longer follows the app's */
+    int seen_w, seen_h;                 /* the app's own size, last looked at */
+    int set_w, set_h;                   /* the content's size when it followed that */
+    int min_w, min_h;                   /* the app's smallest, last applied */
+    uint8_t buttons;                    /* MOUSE_* it believes are held */
+    struct wl_listener commit, map, unmap, destroy, title, maximise, minimise, ping;
+};
+
 struct wlapp {
     int used;
     pid_t pid;
-    struct wm_window *win;
+    struct wm_window *win;              /* the main window */
     struct wl_client *client;           /* NULL once the connection has gone */
-    struct wlr_xdg_surface *xdg;        /* its window, once it has made one */
-    int mapped, active, shown;
+    struct top tops[TOPS];
     uint32_t close_at, gone_at;         /* when to stop it by force (0: not asked) */
-    uint8_t buttons;                    /* MOUSE_* it believes are held */
     uint32_t held[HELD];                /* evdev codes it believes are held */
     int nheld;
-    struct wl_listener client_gone, commit, map, unmap, destroy;
+    struct wl_listener client_gone;
 };
 
 static struct wlapp apps[APPS];
@@ -76,11 +111,21 @@ static struct wlr_keyboard keyboard;
 static struct wlr_input_device keyboard_device;
 static struct wl_event_source *frame_timer;
 static int frame_armed;
-static struct wl_listener new_surface, new_decoration;
+static struct wl_listener new_surface, new_decoration, set_cursor;
+
+/* The pointer an app has asked for, while it's over that app. */
+static struct wlr_surface *pointer_surface;
+static int pointer_hot_x, pointer_hot_y, pointer_custom;
+static struct wl_listener pointer_commit, pointer_destroy;
 
 static uint32_t now_ms(void)
 {
     return uptime_ms();
+}
+
+static int blocked(void)
+{
+    return lockscreen_active() || screensaver_active();
 }
 
 /* --- the screen the apps are told about ---------------------------------------------------------- */
@@ -126,8 +171,11 @@ static int frame_due(void *data)
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     for (int i = 0; i < APPS; i++)
-        if (apps[i].used && apps[i].xdg)
-            wlr_surface_send_frame_done(apps[i].xdg->surface, &t);
+        for (int k = 0; apps[i].used && k < TOPS; k++)
+            if (apps[i].tops[k].used && apps[i].tops[k].xdg)
+                wlr_surface_send_frame_done(apps[i].tops[k].xdg->surface, &t);
+    if (pointer_surface)
+        wlr_surface_send_frame_done(pointer_surface, &t);
     return 0;
 }
 
@@ -139,10 +187,12 @@ static void arm_frame(void)
     }
 }
 
-/* The surface's newest picture into the window's content. */
-static void show(struct wlapp *a)
+/* The surface's newest picture into its window's content. */
+static void show(struct top *t)
 {
-    struct wlr_surface *s = a->xdg->surface;
+    if (!t->xdg || !t->win)
+        return;
+    struct wlr_surface *s = t->xdg->surface;
     struct wlr_buffer *source = s->buffer ? s->buffer->source : 0;
     void *data;
     uint32_t format;
@@ -151,9 +201,9 @@ static void show(struct wlapp *a)
                                                      &data, &format, &stride))
         return;
     if (format == DRM_FORMAT_ARGB8888 || format == DRM_FORMAT_XRGB8888) {
-        struct gfx_surface *c = wm_content(a->win);
+        struct gfx_surface *c = wm_content(t->win);
         struct wlr_box g;
-        wlr_xdg_surface_get_geometry(a->xdg, &g);       /* past its own shadow, if any */
+        wlr_xdg_surface_get_geometry(t->xdg, &g);       /* past its own shadow, if any */
         int x0 = g.x > 0 ? g.x : 0, y0 = g.y > 0 ? g.y : 0;
         int w = source->width - x0, h = source->height - y0;
         w = w > c->w ? c->w : w < 0 ? 0 : w;
@@ -166,10 +216,10 @@ static void show(struct wlapp *a)
             if (n < c->w)
                 memset(to + n, 0, (size_t)(c->w - n) * 4);
         }
-        wm_damage(a->win, 0, 0, c->w, c->h);
+        wm_damage(t->win, 0, 0, c->w, c->h);
         wm_present();
-        if (!a->shown) {
-            a->shown = 1;
+        if (!t->shown) {
+            t->shown = 1;
             kprintf("wayland: first picture, %dx%d in a %dx%d window\n", source->width, source->height,
                     c->w, c->h);
         }
@@ -179,48 +229,202 @@ static void show(struct wlapp *a)
     wlr_buffer_end_data_ptr_access(source);
 }
 
+/* --- the pointer an app asks for -------------------------------------------------------------- */
+
+static void pointer_picture(void)
+{
+    static uint32_t px[SCREEN_OVERLAY_MAX * SCREEN_OVERLAY_MAX];
+    /* No surface, or one with no picture (GTK hides the pointer so while
+     * you type): an empty one. */
+    if (!pointer_surface || !pointer_surface->buffer) {
+        px[0] = 0;
+        cursor_set_image(px, 1, 1, 0, 0);
+        pointer_custom = 1;
+        return;
+    }
+    struct wlr_buffer *source = pointer_surface->buffer ? pointer_surface->buffer->source : 0;
+    void *data;
+    uint32_t format;
+    size_t stride;
+    if (!source || !wlr_buffer_begin_data_ptr_access(source, WLR_BUFFER_DATA_PTR_ACCESS_READ,
+                                                     &data, &format, &stride))
+        return;                         /* no picture yet: the one there stays */
+    int w = source->width, h = source->height;
+    if ((format == DRM_FORMAT_ARGB8888 || format == DRM_FORMAT_XRGB8888) && w > 0 && h > 0 &&
+        w <= SCREEN_OVERLAY_MAX && h <= SCREEN_OVERLAY_MAX) {
+        for (int y = 0; y < h; y++) {
+            const uint32_t *from = (const uint32_t *)((const uint8_t *)data + (size_t)y * stride);
+            for (int x = 0; x < w; x++) {
+                /* Wayland's colours come multiplied by their alpha; ours don't. */
+                uint32_t p = from[x], a = format == DRM_FORMAT_XRGB8888 ? 255 : p >> 24, out = a << 24;
+                for (int shift = 0; a && shift <= 16; shift += 8) {
+                    uint32_t v = (p >> shift & 0xff) * 255 / a;
+                    out |= (v > 255 ? 255 : v) << shift;
+                }
+                px[y * w + x] = out;
+            }
+        }
+        cursor_set_image(px, w, h, pointer_hot_x, pointer_hot_y);
+        pointer_custom = 1;
+    }
+    wlr_buffer_end_data_ptr_access(source);
+}
+
+static void unwatch_pointer(void)
+{
+    if (!pointer_surface)
+        return;
+    wl_list_remove(&pointer_commit.link);
+    wl_list_remove(&pointer_destroy.link);
+    pointer_surface = 0;
+}
+
+/* The pointer left the app (or it may not choose now): LiteKern X's arrow. */
+static void arrow_again(void)
+{
+    unwatch_pointer();
+    if (pointer_custom)
+        cursor_set_image(0, 0, 0, 0, 0);
+    pointer_custom = 0;
+}
+
+static void on_pointer_commit(struct wl_listener *l, void *data)
+{
+    (void)l, (void)data;
+    pointer_hot_x -= pointer_surface->current.dx;
+    pointer_hot_y -= pointer_surface->current.dy;
+    pointer_picture();
+    arm_frame();                        /* an animated one draws its next */
+}
+
+static void on_pointer_destroy(struct wl_listener *l, void *data)
+{
+    (void)l, (void)data;
+    unwatch_pointer();
+}
+
+static void on_set_cursor(struct wl_listener *l, void *data)
+{
+    (void)l;
+    struct wlr_seat_pointer_request_set_cursor_event *e = data;
+    if (blocked() || e->seat_client != seat->pointer_state.focused_client)
+        return;                         /* only the app under the pointer */
+    unwatch_pointer();
+    pointer_hot_x = e->hotspot_x;
+    pointer_hot_y = e->hotspot_y;
+    if (e->surface) {
+        pointer_surface = e->surface;
+        pointer_commit.notify = on_pointer_commit;
+        wl_signal_add(&e->surface->events.commit, &pointer_commit);
+        pointer_destroy.notify = on_pointer_destroy;
+        wl_signal_add(&e->surface->events.destroy, &pointer_destroy);
+    }
+    pointer_picture();
+}
+
+/* --- the app's windows --------------------------------------------------------------------------- */
+
+static void release_keys(struct wlapp *a);
+
+/* The keyboard follows LiteKern's focus. */
+static void set_active(struct top *t, int on)
+{
+    if (!t->xdg || t->active == on)
+        return;
+    t->active = on;
+    wlr_xdg_toplevel_set_activated(t->xdg, on);
+    if (on) {
+        wlr_seat_keyboard_notify_enter(seat, t->xdg->surface, 0, 0, &keyboard.modifiers);
+    } else {
+        if (seat->keyboard_state.focused_surface == t->xdg->surface)
+            wlr_seat_keyboard_notify_clear_focus(seat);
+        release_keys(t->app);
+    }
+}
+
+static void leave_pointer(struct top *t)
+{
+    if (t->xdg && seat->pointer_state.focused_surface == t->xdg->surface) {
+        wlr_seat_pointer_notify_clear_focus(seat);
+        wlr_seat_pointer_notify_frame(seat);
+        arrow_again();
+    }
+    t->buttons = 0;
+}
+
 static void on_commit(struct wl_listener *l, void *data)
 {
     (void)data;
-    struct wlapp *a = wl_container_of(l, a, commit);
-    if (a->mapped && (a->xdg->surface->current.committed & WLR_SURFACE_STATE_BUFFER))
-        show(a);
+    struct top *t = wl_container_of(l, t, commit);
+    if (t->mapped && (t->xdg->surface->current.committed & WLR_SURFACE_STATE_BUFFER))
+        show(t);
     arm_frame();
 }
 
 static void on_map(struct wl_listener *l, void *data)
 {
     (void)data;
-    struct wlapp *a = wl_container_of(l, a, map);
-    a->mapped = 1;
-    show(a);
+    struct top *t = wl_container_of(l, t, map);
+    t->mapped = 1;
+    t->retitle = 1;
+    show(t);
     arm_frame();
 }
 
 static void on_unmap(struct wl_listener *l, void *data)
 {
     (void)data;
-    struct wlapp *a = wl_container_of(l, a, unmap);
-    a->mapped = 0;
+    struct top *t = wl_container_of(l, t, unmap);
+    t->mapped = 0;
+    t->refused = 0;
 }
 
-static void drop_surface(struct wlapp *a)
+static void drop_surface(struct top *t)
 {
-    if (!a->xdg)
+    if (!t->xdg)
         return;
-    wl_list_remove(&a->commit.link);
-    wl_list_remove(&a->map.link);
-    wl_list_remove(&a->unmap.link);
-    wl_list_remove(&a->destroy.link);
-    a->xdg = 0;
-    a->mapped = a->active = 0;
+    struct wl_listener *all[] = { &t->commit, &t->map, &t->unmap, &t->destroy, &t->title, &t->maximise,
+                                  &t->minimise, &t->ping };
+    for (unsigned i = 0; i < sizeof(all) / sizeof(all[0]); i++)
+        wl_list_remove(&all[i]->link);
+    t->xdg = 0;
+    t->mapped = t->active = 0;
 }
 
 static void on_destroy(struct wl_listener *l, void *data)
 {
     (void)data;
-    struct wlapp *a = wl_container_of(l, a, destroy);
-    drop_surface(a);
+    struct top *t = wl_container_of(l, t, destroy);
+    drop_surface(t);
+}
+
+static void on_title(struct wl_listener *l, void *data)
+{
+    (void)data;
+    struct top *t = wl_container_of(l, t, title);
+    t->retitle = 1;
+}
+
+static void on_maximise(struct wl_listener *l, void *data)
+{
+    (void)data;
+    struct top *t = wl_container_of(l, t, maximise);
+    t->ask_maximise = 1;
+}
+
+static void on_minimise(struct wl_listener *l, void *data)
+{
+    (void)data;
+    struct top *t = wl_container_of(l, t, minimise);
+    t->ask_minimise = 1;
+}
+
+/* Asked whether it's still there (with a request to close), and no answer. */
+static void on_ping_timeout(struct wl_listener *l, void *data)
+{
+    (void)data;
+    struct top *t = wl_container_of(l, t, ping);
+    t->hung = 1;
 }
 
 static struct wlapp *app_of(struct wl_client *client)
@@ -231,6 +435,22 @@ static struct wlapp *app_of(struct wl_client *client)
     return 0;
 }
 
+static struct top *holder(struct wlapp *a, const struct wm_window *w)
+{
+    for (int i = 0; i < TOPS; i++)
+        if (a->tops[i].used && a->tops[i].win == w)
+            return &a->tops[i];
+    return 0;
+}
+
+static struct top *top_of(struct wlapp *a, const struct wlr_xdg_surface *x)
+{
+    for (int i = 0; x && i < TOPS; i++)
+        if (a->tops[i].used && a->tops[i].xdg == x)
+            return &a->tops[i];
+    return 0;
+}
+
 static void on_new_surface(struct wl_listener *l, void *data)
 {
     (void)l;
@@ -238,23 +458,44 @@ static void on_new_surface(struct wl_listener *l, void *data)
     if (x->role != WLR_XDG_SURFACE_ROLE_TOPLEVEL)
         return;                                 /* popups and menus: not yet */
     struct wlapp *a = app_of(wl_resource_get_client(x->resource));
-    if (!a || a->xdg) {
-        kprintf("wayland: a second window: not shown yet\n");
+    if (!a)
+        return;
+    struct top *t = 0;
+    for (int i = 0; i < TOPS && !t; i++)
+        if (!a->tops[i].used)
+            t = &a->tops[i];
+    if (!t) {
+        kprintf("wayland: too many windows: one isn't shown\n");
         return;
     }
-    a->xdg = x;
-    a->commit.notify = on_commit;
-    wl_signal_add(&x->surface->events.commit, &a->commit);
-    a->map.notify = on_map;
-    wl_signal_add(&x->events.map, &a->map);
-    a->unmap.notify = on_unmap;
-    wl_signal_add(&x->events.unmap, &a->unmap);
-    a->destroy.notify = on_destroy;
-    wl_signal_add(&x->events.destroy, &a->destroy);
-    /* Exactly the window's content, with no frame of its own. */
-    struct gfx_surface *c = wm_content(a->win);
-    wlr_xdg_toplevel_set_size(x, (uint32_t)c->w, (uint32_t)c->h);
-    wlr_xdg_toplevel_set_maximized(x, true);
+    memset(t, 0, sizeof(*t));
+    t->used = 1;
+    t->app = a;
+    t->xdg = x;
+    t->commit.notify = on_commit;
+    wl_signal_add(&x->surface->events.commit, &t->commit);
+    t->map.notify = on_map;
+    wl_signal_add(&x->events.map, &t->map);
+    t->unmap.notify = on_unmap;
+    wl_signal_add(&x->events.unmap, &t->unmap);
+    t->destroy.notify = on_destroy;
+    wl_signal_add(&x->events.destroy, &t->destroy);
+    t->ping.notify = on_ping_timeout;
+    wl_signal_add(&x->events.ping_timeout, &t->ping);
+    t->title.notify = on_title;
+    wl_signal_add(&x->toplevel->events.set_title, &t->title);
+    t->maximise.notify = on_maximise;
+    wl_signal_add(&x->toplevel->events.request_maximize, &t->maximise);
+    t->minimise.notify = on_minimise;
+    wl_signal_add(&x->toplevel->events.request_minimize, &t->minimise);
+    /* "Tiled" on every side: no shadow or round corners of its own. */
+    wlr_xdg_toplevel_set_tiled(x, TILED);
+    if (!holder(a, a->win)) {           /* the main window: exactly its content */
+        t->win = a->win;
+        t->user_sized = 1;
+        struct gfx_surface *c = wm_content(a->win);
+        wlr_xdg_toplevel_set_size(x, (uint32_t)c->w, (uint32_t)c->h);
+    }                                   /* others choose their own size */
 }
 
 /* LiteKern X draws the frame: apps that can, leave theirs off. */
@@ -262,6 +503,238 @@ static void on_new_decoration(struct wl_listener *l, void *data)
 {
     (void)l;
     wlr_xdg_toplevel_decoration_v1_set_mode(data, WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+}
+
+/* The app's title as LiteKern X's fonts can show it: plain ASCII. */
+static void plain_title(char *out, size_t max, const char *in)
+{
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)in; *p && n + 1 < max; p++) {
+        if (*p >= 0x80) {
+            if ((*p & 0xc0) == 0x80)
+                continue;               /* the rest of a character already marked */
+            /* Dashes are common in titles ("name - App"). */
+            out[n++] = p[0] == 0xe2 && p[1] == 0x80 && (p[2] == 0x93 || p[2] == 0x94) ? '-' : '?';
+        } else if (*p >= ' ') {
+            out[n++] = (char)*p;
+        }
+    }
+    out[n] = 0;
+}
+
+static void app_size(struct top *t, int *w, int *h)
+{
+    struct wlr_box g;
+    wlr_xdg_surface_get_geometry(t->xdg, &g);
+    *w = g.width > 0 ? g.width : t->xdg->surface->current.width;
+    *h = g.height > 0 ? g.height : t->xdg->surface->current.height;
+}
+
+/* What a LiteKern window adds around its content. */
+static void frame_size(int *w, int *h)
+{
+    *w = 2;
+    *h = theme_get()->headerbar_h + 2;
+}
+
+/* A LiteKern window for another of the app's windows, over the one it
+ * belongs to. */
+static void open_window(struct wlapp *a, struct top *t)
+{
+    int extra = 0;
+    for (int i = 0; i < TOPS; i++)
+        extra += a->tops[i].used && a->tops[i].win && a->tops[i].win != a->win;
+    int cw, ch, fw, fh;
+    app_size(t, &cw, &ch);
+    frame_size(&fw, &fh);
+    char title[WM_TITLE_MAX];
+    plain_title(title, sizeof(title), t->xdg->toplevel->title ? t->xdg->toplevel->title : "");
+    /* Dialogs can be much smaller than LiteKern X's own windows. */
+    int min_w = cw + fw < 160 ? cw + fw : 160, min_h = ch + fh < 100 ? ch + fh : 100;
+    struct wm_window *w = extra < EXTRA_MAX && cw > 0 && ch > 0
+                              ? wm_create(title, cw + fw, ch + fh, min_w, min_h) : 0;
+    if (!w) {
+        kprintf("wayland: no room for another window\n");
+        t->refused = 1;
+        wlr_xdg_toplevel_send_close(t->xdg);
+        return;
+    }
+    wm_set_owner(w, wm_owner(a->win));
+    shell_window_focus_changed();       /* the dock and top bar: it's this app's */
+    wm_set_wants_releases(w);
+    t->win = w;
+    t->retitle = 0;
+    t->was_minimised = 0;
+    struct top *parent = top_of(a, t->xdg->toplevel->parent);
+    if (parent && parent->win) {
+        struct gfx_rect p = wm_rect(parent->win), r = wm_rect(w);
+        wm_move_resize(w, (struct gfx_rect){ p.x + (p.w - r.w) / 2, p.y + (p.h - r.h) / 2, r.w, r.h });
+    }
+    struct gfx_surface *c = wm_content(w);
+    t->seen_w = cw;
+    t->seen_h = ch;
+    t->set_w = c->w;
+    t->set_h = c->h;
+    if (c->w != cw || c->h != ch)       /* it didn't fit as it is */
+        wlr_xdg_toplevel_set_size(t->xdg, (uint32_t)c->w, (uint32_t)c->h);
+    kprintf("wayland: another window, %dx%d%s: %s\n", c->w, c->h, parent ? ", over its parent" : "", title);
+    show(t);
+}
+
+/* Until it's resized here, another window is the size the app makes it. */
+static void follow_size(struct top *t)
+{
+    int cw, ch, fw, fh;
+    app_size(t, &cw, &ch);
+    if (t->user_sized || wm_is_maximised(t->win) || cw <= 0 || ch <= 0 ||
+        (cw == t->seen_w && ch == t->seen_h))
+        return;
+    t->seen_w = cw;
+    t->seen_h = ch;
+    frame_size(&fw, &fh);
+    struct gfx_rect r = wm_rect(t->win);
+    struct gfx_rect to = { r.x + (r.w - cw - fw) / 2, r.y, cw + fw, ch + fh };
+    struct gfx_surface *c = wm_content(t->win);
+    if (to.w == r.w && to.h == r.h)
+        return;
+    wm_move_resize(t->win, to);
+    t->set_w = c->w;
+    t->set_h = c->h;
+    show(t);
+    wm_present();
+}
+
+/* The app's smallest size becomes its window's. */
+static void apply_min(struct wlapp *a, struct top *t)
+{
+    int mw = (int)t->xdg->toplevel->current.min_width, mh = (int)t->xdg->toplevel->current.min_height;
+    if (mw == t->min_w && mh == t->min_h)
+        return;
+    t->min_w = mw;
+    t->min_h = mh;
+    int fw, fh, least_w = t->win == a->win ? WM_MIN_W : 160, least_h = t->win == a->win ? WM_MIN_H : 100;
+    frame_size(&fw, &fh);
+    wm_set_min_size(t->win, mw + fw > least_w ? mw + fw : least_w, mh + fh > least_h ? mh + fh : least_h);
+}
+
+/* Open and close LiteKern windows to match the app's. */
+static void sync_windows(struct wlapp *a)
+{
+    for (int i = 0; i < TOPS; i++) {
+        struct top *t = &a->tops[i];
+        if (!t->used)
+            continue;
+        if (!t->xdg) {                  /* destroyed */
+            struct wm_window *w = t->win;
+            if (w && w != a->win) {
+                t->win = 0;
+                desktop_window_gone(w, 0);
+            } else if (w) {
+                /* The main one, with the app carrying on: another of its
+                 * windows becomes the main one. With none, it stays for
+                 * what the app makes next (or until the app ends). */
+                struct top *next = 0;
+                for (int k = 0; k < TOPS && !next; k++)
+                    if (a->tops[k].used && a->tops[k].mapped && a->tops[k].win && a->tops[k].win != w)
+                        next = &a->tops[k];
+                if (next) {
+                    t->win = 0;
+                    a->win = next->win;
+                    desktop_window_gone(w, next->win);
+                }
+            }
+            t->used = 0;
+            continue;
+        }
+        if (!t->mapped) {
+            if (t->win && t->win != a->win) {
+                struct wm_window *w = t->win;
+                t->win = 0;
+                t->shown = 0;
+                desktop_window_gone(w, 0);
+            }
+            continue;
+        }
+        if (!t->win) {
+            if (!holder(a, a->win)) {
+                t->win = a->win;
+                struct gfx_surface *c = wm_content(a->win);
+                t->user_sized = 1;
+                wlr_xdg_toplevel_set_size(t->xdg, (uint32_t)c->w, (uint32_t)c->h);
+                show(t);
+            } else if (!t->refused) {
+                open_window(a, t);
+            }
+            if (!t->win)
+                continue;
+        }
+        if (t->retitle) {
+            t->retitle = 0;
+            char title[WM_TITLE_MAX];
+            plain_title(title, sizeof(title), t->xdg->toplevel->title ? t->xdg->toplevel->title : "");
+            if (title[0] && strcmp(title, wm_title(t->win))) {
+                wm_set_title(t->win, title);
+                wm_present();
+            }
+        }
+        apply_min(a, t);
+        if (t->win != a->win)
+            follow_size(t);
+        /* What it asks for itself: never while the screen is locked. */
+        if (t->ask_maximise) {
+            t->ask_maximise = 0;
+            int want = t->xdg->toplevel->requested.maximized;
+            if (!blocked() && want != wm_is_maximised(t->win) && !wm_is_minimised(t->win))
+                shell_window_maximise(t->win, want, wm_rect(t->win));
+            struct gfx_surface *c = wm_content(t->win);     /* an answer either way */
+            wlr_xdg_toplevel_set_size(t->xdg, (uint32_t)c->w, (uint32_t)c->h);
+        }
+        if (t->ask_minimise) {
+            t->ask_minimise = 0;
+            if (!blocked() && !wm_is_minimised(t->win))
+                shell_window_minimise(t->win);
+        }
+        if (t->sent_maximised != wm_is_maximised(t->win)) {
+            t->sent_maximised = wm_is_maximised(t->win);
+            wlr_xdg_toplevel_set_maximized(t->xdg, t->sent_maximised);
+        }
+    }
+}
+
+/* A window and those it belongs to, or that belong to it, minimise and come
+ * back together; and a dialog stays in front of its window. */
+static void keep_families(struct wlapp *a)
+{
+    for (int i = 0; i < TOPS; i++) {
+        struct top *t = &a->tops[i];
+        if (!t->used || !t->xdg || !t->win || wm_is_minimised(t->win) == t->was_minimised)
+            continue;
+        int m = t->was_minimised = wm_is_minimised(t->win);
+        for (int k = 0; k < TOPS; k++) {
+            struct top *r = &a->tops[k];
+            if (r == t || !r->used || !r->xdg || !r->win || wm_is_minimised(r->win) == m)
+                continue;
+            if (r->xdg->toplevel->parent == t->xdg || t->xdg->toplevel->parent == r->xdg) {
+                wm_set_minimised(r->win, m);
+                r->was_minimised = m;
+                wm_present();
+            }
+        }
+    }
+    if (blocked() || wm_grabbed())
+        return;
+    struct top *front = wm_focused() ? holder(a, wm_focused()) : 0;
+    if (!front || !front->xdg)
+        return;
+    for (int k = 0; k < TOPS; k++) {
+        struct top *child = &a->tops[k];
+        if (child->used && child->xdg && child->mapped && child->win && !wm_is_minimised(child->win) &&
+            child->xdg->toplevel->parent == front->xdg) {
+            wm_focus(child->win);
+            wm_present();
+            return;                     /* its own dialog, if any, next turn */
+        }
+    }
 }
 
 /* --- input ----------------------------------------------------------------------------------------- */
@@ -314,6 +787,12 @@ static void keyboard_key(uint32_t code, int pressed)
     wlr_keyboard_notify_key(&keyboard, &e);
 }
 
+static void release_keys(struct wlapp *a)
+{
+    while (a->nheld)
+        keyboard_key(a->held[--a->nheld], 0);   /* its releases won't come to it */
+}
+
 static void send_key(struct wlapp *a, uint32_t code, int pressed)
 {
     int at = 0;
@@ -334,96 +813,106 @@ static void send_key(struct wlapp *a, uint32_t code, int pressed)
     wlr_seat_keyboard_notify_modifiers(seat, &keyboard.modifiers);
 }
 
-static void leave_pointer(struct wlapp *a)
+static void pointer_event(struct top *t, const struct wm_event *ev)
 {
-    if (a->xdg && seat->pointer_state.focused_surface == a->xdg->surface) {
-        wlr_seat_pointer_notify_clear_focus(seat);
-        wlr_seat_pointer_notify_frame(seat);
-    }
-    a->buttons = 0;
-}
-
-/* The keyboard follows LiteKern's focus; never while the screen is locked
- * or saving. */
-static void set_active(struct wlapp *a, int on)
-{
-    if (!a->xdg || a->active == on)
-        return;
-    a->active = on;
-    wlr_xdg_toplevel_set_activated(a->xdg, on);
-    if (on) {
-        wlr_seat_keyboard_notify_enter(seat, a->xdg->surface, 0, 0, &keyboard.modifiers);
-    } else {
-        if (seat->keyboard_state.focused_surface == a->xdg->surface)
-            wlr_seat_keyboard_notify_clear_focus(seat);
-        while (a->nheld)
-            keyboard_key(a->held[--a->nheld], 0);   /* its releases won't come to us */
-    }
-}
-
-static void pointer_event(struct wlapp *a, const struct wm_event *ev)
-{
-    struct gfx_surface *c = wm_content(a->win);
+    struct gfx_surface *c = wm_content(t->win);
     int outside = ev->x < 0 || ev->y < 0 || ev->x >= c->w || ev->y >= c->h;
-    if (outside && !ev->buttons && !a->buttons) {
-        leave_pointer(a);
+    if (outside && !ev->buttons && !t->buttons) {
+        leave_pointer(t);
         return;
     }
     struct wlr_box g;
-    wlr_xdg_surface_get_geometry(a->xdg, &g);
+    wlr_xdg_surface_get_geometry(t->xdg, &g);
     double x = ev->x + g.x, y = ev->y + g.y;
-    if (seat->pointer_state.focused_surface != a->xdg->surface)
-        wlr_seat_pointer_notify_enter(seat, a->xdg->surface, x, y);
+    if (seat->pointer_state.focused_surface != t->xdg->surface) {
+        arrow_again();                  /* until this window says otherwise */
+        wlr_seat_pointer_notify_enter(seat, t->xdg->surface, x, y);
+    }
     wlr_seat_pointer_notify_motion(seat, now_ms(), x, y);
     static const struct { uint8_t bit; uint32_t code; } b[] = {
         { MOUSE_LEFT, EV_BTN_LEFT }, { MOUSE_RIGHT, EV_BTN_RIGHT }, { MOUSE_MIDDLE, EV_BTN_MIDDLE } };
     for (int i = 0; i < 3; i++)
-        if ((ev->buttons ^ a->buttons) & b[i].bit)
+        if ((ev->buttons ^ t->buttons) & b[i].bit)
             wlr_seat_pointer_notify_button(seat, now_ms(), b[i].code,
                                            ev->buttons & b[i].bit ? WLR_BUTTON_PRESSED : WLR_BUTTON_RELEASED);
-    a->buttons = ev->buttons;
+    t->buttons = ev->buttons;
     wlr_seat_pointer_notify_frame(seat);
     if (outside && !ev->buttons)
-        leave_pointer(a);
+        leave_pointer(t);
 }
 
-static void close_app(struct wlapp *a)
+/* A window's close button (or a log out). It's a request: an app with
+ * something unsaved may ask first, and take as long as it's answered. One
+ * that no longer answers at all is stopped (on_ping_timeout). */
+static void close_asked(struct wlapp *a, struct top *t)
 {
-    if (a->close_at)
-        return;
-    if (a->xdg)
-        wlr_xdg_toplevel_send_close(a->xdg);
-    else
+    if (t && t->xdg && t->mapped) {
+        wlr_xdg_toplevel_send_close(t->xdg);
+        wlr_xdg_surface_ping(t->xdg);
+    } else if (!a->close_at) {
         kill(a->pid, SIGTERM);          /* no window yet to ask */
-    a->close_at = now_ms() + CLOSE_MS;
+        a->close_at = now_ms() + CLOSE_MS;
+    }
 }
 
-int wlapp_turn(struct wlapp *a)
+static void window_events(struct wlapp *a, struct wm_window *w)
 {
-    int blocked = lockscreen_active() || screensaver_active();
-    int focused = !blocked && a->mapped && wm_focused() == a->win && !wm_is_minimised(a->win);
-    if (blocked)
-        leave_pointer(a);
-    set_active(a, focused);
+    int locked = blocked();
     struct wm_event ev;
-    while (wm_poll_event(a->win, &ev)) {
+    while (wm_poll_event(w, &ev)) {
+        struct top *t = holder(a, w);
         if (ev.type == WM_EVENT_CLOSE) {
-            close_app(a);
-        } else if (blocked || !a->mapped) {
+            close_asked(a, t);
+        } else if (locked || !t || !t->xdg || !t->mapped) {
             continue;                   /* nothing typed or clicked reaches it */
-        } else if (ev.type == WM_EVENT_KEY && a->active) {
+        } else if (ev.type == WM_EVENT_KEY && t->active) {
             uint32_t code = evdev_code(ev.key.key);
             if (code)
                 send_key(a, code, ev.key.pressed);
         } else if (ev.type == WM_EVENT_POINTER) {
-            pointer_event(a, &ev);
-        } else if (ev.type == WM_EVENT_SCROLL && seat->pointer_state.focused_surface == a->xdg->surface) {
+            pointer_event(t, &ev);
+        } else if (ev.type == WM_EVENT_SCROLL && seat->pointer_state.focused_surface == t->xdg->surface) {
             wlr_seat_pointer_notify_axis(seat, now_ms(), WLR_AXIS_ORIENTATION_VERTICAL, 15.0 * ev.id,
                                          ev.id, WLR_AXIS_SOURCE_WHEEL);
             wlr_seat_pointer_notify_frame(seat);
         } else if (ev.type == WM_EVENT_RESIZE) {
-            wlr_xdg_toplevel_set_size(a->xdg, (uint32_t)ev.x, (uint32_t)ev.y);
-            show(a);                    /* the old picture, until the new one comes */
+            if (ev.x != t->set_w || ev.y != t->set_h) {
+                t->user_sized = 1;
+                wlr_xdg_toplevel_set_size(t->xdg, (uint32_t)ev.x, (uint32_t)ev.y);
+            }
+            show(t);                    /* the old picture, until the new one comes */
+        }
+    }
+}
+
+int wlapp_turn(struct wlapp *a)
+{
+    sync_windows(a);
+    keep_families(a);
+    int locked = blocked();
+    if (locked)
+        arrow_again();
+    /* Away from the one that has it first, then to the one that gets it. */
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < TOPS; i++) {
+            struct top *t = &a->tops[i];
+            if (!t->used || !t->xdg)
+                continue;
+            int focused = !locked && t->mapped && t->win && wm_focused() == t->win && !wm_is_minimised(t->win);
+            if (locked)
+                leave_pointer(t);
+            if (focused == pass)
+                set_active(t, focused);
+        }
+    window_events(a, a->win);
+    for (int i = 0; i < TOPS; i++) {
+        struct top *t = &a->tops[i];
+        if (t->used && t->win && t->win != a->win)
+            window_events(a, t->win);
+        if (t->used && t->hung) {
+            t->hung = 0;
+            kprintf("wayland: it stopped answering: stopped\n");
+            kill(a->pid, SIGKILL);
         }
     }
     wl_display_flush_clients(display);
@@ -440,6 +929,11 @@ int wlapp_turn(struct wlapp *a)
         a->close_at = a->gone_at = t + 100;
     }
     return 0;
+}
+
+struct wm_window *wlapp_window(const struct wlapp *a)
+{
+    return a->win;
 }
 
 int wlapp_due_ms(const struct wlapp *a)
@@ -473,13 +967,19 @@ static int start_compositor(void)
         goto fail;
     struct wlr_xdg_shell *shell = wlr_xdg_shell_create(display);
     struct wlr_xdg_decoration_manager_v1 *decorations = wlr_xdg_decoration_manager_v1_create(display);
+    /* GTK 3 only knows this older way of being told to leave its frame off. */
+    struct wlr_server_decoration_manager *older = wlr_server_decoration_manager_create(display);
     seat = wlr_seat_create(display, "seat0");
-    if (!shell || !decorations || !seat || !wl_global_create(display, &wl_output_interface, 3, 0, output_bind))
+    if (!shell || !decorations || !older || !seat ||
+        !wl_global_create(display, &wl_output_interface, 3, 0, output_bind))
         goto fail;
+    wlr_server_decoration_manager_set_default_mode(older, WLR_SERVER_DECORATION_MANAGER_MODE_SERVER);
     new_surface.notify = on_new_surface;
     wl_signal_add(&shell->events.new_surface, &new_surface);
     new_decoration.notify = on_new_decoration;
     wl_signal_add(&decorations->events.new_toplevel_decoration, &new_decoration);
+    set_cursor.notify = on_set_cursor;
+    wl_signal_add(&seat->events.request_set_cursor, &set_cursor);
 
     wlr_keyboard_init(&keyboard, &keyboard_impl);
     wlr_input_device_init(&keyboard_device, WLR_INPUT_DEVICE_KEYBOARD, &device_impl, "LiteKern X", 0, 0);
@@ -514,7 +1014,7 @@ static void on_client_gone(struct wl_listener *l, void *data)
 }
 
 /* In the new process: the app, as `as` and with nothing of the shell's. */
-static void run(const char *program, int fd, const struct linuxuser *as)
+static void run(const char *command, int fd, const struct linuxuser *as)
 {
     if (fd == 3)
         fcntl(fd, F_SETFD, 0);          /* dup2 onto itself wouldn't clear CLOEXEC */
@@ -546,11 +1046,22 @@ static void run(const char *program, int fd, const struct linuxuser *as)
     setenv("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games", 1);
     setenv("LANG", "C.UTF-8", 1);       /* a terminal needs UTF-8 */
     setenv("XDG_RUNTIME_DIR", as->runtime, 1);
-    execl(program, program, (char *)0);
+    setenv("GDK_BACKEND", "wayland", 1);
+    setenv("NO_AT_BRIDGE", "1", 1);     /* no accessibility service to look for */
+    /* The program and its options, split at spaces (no shell, no quotes). */
+    static char words[256];
+    char *argv[16];
+    int n = 0;
+    snprintf(words, sizeof(words), "%s", command);
+    for (char *s = strtok(words, " "); s && n < 15; s = strtok(0, " "))
+        argv[n++] = s;
+    argv[n] = 0;
+    if (n)
+        execv(argv[0], argv);
     _exit(127);
 }
 
-struct wlapp *wlapp_start(struct wm_window *w, const char *program, const struct linuxuser *as, int *pid)
+struct wlapp *wlapp_start(struct wm_window *w, const char *command, const struct linuxuser *as, int *pid)
 {
     if (start_compositor())
         return 0;
@@ -572,7 +1083,7 @@ struct wlapp *wlapp_start(struct wm_window *w, const char *program, const struct
     wl_client_add_destroy_listener(a->client, &a->client_gone);
     a->pid = fork();
     if (!a->pid)
-        run(program, sv[1], as);
+        run(command, sv[1], as);
     close(sv[1]);
     if (a->pid < 0) {
         wl_client_destroy(a->client);
@@ -586,11 +1097,24 @@ struct wlapp *wlapp_start(struct wm_window *w, const char *program, const struct
 
 void wlapp_free(struct wlapp *a)
 {
-    set_active(a, 0);
-    leave_pointer(a);
+    for (int i = 0; i < TOPS; i++)
+        if (a->tops[i].used) {
+            set_active(&a->tops[i], 0);
+            leave_pointer(&a->tops[i]);
+        }
     if (a->client)
         wl_client_destroy(a->client);   /* its surfaces go with it */
-    drop_surface(a);
+    for (int i = 0; i < TOPS; i++) {
+        struct top *t = &a->tops[i];
+        if (!t->used)
+            continue;
+        drop_surface(t);
+        struct wm_window *w = t->win;
+        t->win = 0;
+        t->used = 0;
+        if (w && w != a->win)           /* the main one is lkx.c's to close */
+            desktop_window_gone(w, 0);
+    }
     a->used = 0;
 }
 

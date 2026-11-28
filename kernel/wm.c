@@ -288,6 +288,16 @@ void wm_move_resize(struct wm_window *w, struct gfx_rect r)
     damage(w);
 }
 
+void wm_set_min_size(struct wm_window *w, int min_w, int min_h)
+{
+    if (!w)
+        return;
+    w->min_w = min_w < area.w ? min_w : area.w;
+    w->min_h = min_h < area.h ? min_h : area.h;
+    if (!w->maximised && (w->r.w < w->min_w || w->r.h < w->min_h))
+        wm_move_resize(w, w->r);
+}
+
 void wm_set_maximised(struct wm_window *w, int maximised)
 {
     if (!w || w->maximised == !!maximised)
