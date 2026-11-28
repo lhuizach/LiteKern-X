@@ -206,6 +206,21 @@ The parts, in order: 1 users and safety, 2 app windows, 3 menus, 4 the app list,
 
 Not part of it: copy and paste with LiteKern X's own apps, and showing Linux apps' files in LiteKern X's Files.
 
+### Part 7: installing apps (added by the owner, 28 Nov 2026; not started)
+
+Done right after part 4, which shows installed apps in the app list. Estimate: 5 to 9 hours, not in the figure above.
+
+- Only a LiteKern admin can install, and must type their password each time. An admin with no password has to set one first.
+- A window opens `.deb` files from the user's own Linux home. LiteKern X's Files can't see them.
+- Before installing, it shows what will be installed, the other packages it needs, and how much will be downloaded, and waits for a yes.
+- Only the installation gets root. The terminal and the apps stay limited.
+- The file is first copied where only root can change it, so what was shown is what gets installed. A link in the user's home mustn't make root read another file.
+- It reports progress and failures, among them a file made for another processor (this is `i386`). The lock screen blocks its input.
+
+First: stop the log recording typed keys (`log_key()` in `kernel/apps.c`), or it would record the admin's password.
+
+Not included: removing apps, installing by name from Debian's collection, AppImage, `.run`, `.sh` and Windows installers. A `.deb`'s setup scripts run as root, so installing one means trusting it with the whole system.
+
 ### Part 1: users and safety (28 Nov 2026)
 
 Linux apps no longer run as root. Each LiteKern user's apps run as a Linux account of that user's own (the owner chose this over one shared account). The owner then tried it in the VM: it all worked well.
@@ -282,6 +297,6 @@ Limits:
 
 - [x] 1. Debian in a VM (problems 3 to 7 still open)
 - [x] 2. One Linux app in a window (limits above)
-- [ ] 3. Normal use of Linux apps (parts 1 and 2 of 6 done)
+- [ ] 3. Normal use of Linux apps (parts 1 and 2 of 7 done)
 - [ ] 4. The Eee PC
 - [ ] 5. Other PCs and an installer
