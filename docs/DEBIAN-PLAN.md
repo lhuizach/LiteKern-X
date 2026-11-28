@@ -111,6 +111,8 @@ Run as root, without `LKX_TARGET`. It was started over SSH with `systemd-run`; s
 
 ### What worked
 
+The owner tried the mouse and keyboard in VirtualBox: they worked, apart from problem 8.
+
 Tested with screenshots and a temporary virtual mouse and keyboard (Linux's `uinput`).
 
 - The screen at 1280x800, with the hardware cursor reported working.
@@ -137,10 +139,11 @@ Not fixed:
 5. Some text assumes the real machine: Settings says "Changes are saved on the USB stick", and the Users page mentions the EeePC (seen in the code only).
 6. The test "a maximised window's tabs and buttons are in the top bar, and work there" fails: no "unmaximise" in the log. It fails the same way on WSL Ubuntu, so Debian isn't the cause. Why is unchecked.
 7. There's no UK keyboard layout, and the build's default is AZERTY. (Stage 5.)
+8. The owner's check: clicks land a little to the left of where the pointer appears. The cause is unknown. The arrow's click point (1,2) matches its image.
 
 ### Not checked
 
-A person using the mouse and keyboard through VirtualBox (the owner's check), `LKX_TARGET`, running without root, sound, speed, 1 GB of RAM, other screen sizes, plugging devices in and out.
+`LKX_TARGET`, running without root, sound, speed, 1 GB of RAM, other screen sizes, plugging devices in and out.
 
 ### NetSurf later
 
@@ -148,7 +151,7 @@ Debian has `netsurf-fb` 3.10, but it won't have LiteKern X's window surface. So 
 
 ## Progress
 
-- [ ] 1. Debian in a VM (done except the owner's mouse and keyboard check)
+- [x] 1. Debian in a VM (open problems above)
 - [ ] 2. One Linux app in a window
 - [ ] 3. Normal use of Linux apps
 - [ ] 4. The Eee PC
