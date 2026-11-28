@@ -23,8 +23,15 @@
 
 #include <dirent.h>
 #include <errno.h>
+/* The kernel's graphics headers: in drm/ on Ubuntu and Buildroot, from
+ * libdrm-dev on Debian (only the headers: libdrm itself isn't used). */
+#if __has_include(<drm/drm.h>)
 #include <drm/drm.h>
 #include <drm/drm_mode.h>
+#else
+#include <libdrm/drm.h>
+#include <libdrm/drm_mode.h>
+#endif
 #include <fcntl.h>
 #include <linux/input.h>
 #include <linux/kd.h>

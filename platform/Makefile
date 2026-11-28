@@ -76,6 +76,10 @@ ifneq ($(KERNEL_BUILD),0)
 	@$(MAKE) -s BUILD=$(KBUILD) EXTRA_APPS= $(KBUILD)/litekernx.img   # never the tests' apps
 endif
 
+# On a clean tree these don't exist yet: without this, make finds no way to
+# compile them and stops.
+$(patsubst %,$(KBUILD)/gen/%.c,$(GEN_C)): | kernel-build ;
+
 $(LBUILD)/lkx-shell: $(OBJS)
 	$(CC) $(LDFLAGS) -o $@ $(OBJS)
 

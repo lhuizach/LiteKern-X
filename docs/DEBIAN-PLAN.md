@@ -93,9 +93,62 @@ Split into small jobs: resizing, minimise and maximise; menus and popups; the do
 
 Rough guesses, not measured. Stage 1: small to medium. Stage 2: large and uncertain. Stage 3: large. Stages 4 and 5: medium each, mostly testing on real machines.
 
+## Stage 1 results (28 Nov 2026)
+
+Branch `debian-version`. Debian 12.15 i386 (kernel 6.1, gcc 12.2) in VirtualBox 7.2.22: 2 GB RAM, 2 processors, 20 GB disk, VMSVGA graphics (`vmwgfx`), no desktop environment. The installer's checksum and signature were checked.
+
+### Building and running
+
+Packages (without recommended extras): `build-essential nasm python3 mtools dosfstools seabios libdrm-dev`. `gcc-multilib` wasn't needed on i386 Debian.
+
+```sh
+make -f platform/Makefile KEYBOARD=qwerty
+cp build/litekernx.img /root/disk.img
+LKX_APPS=$PWD/build-linux build-linux/lkx-shell --backend drm --disk /root/disk.img --keyboard qwerty
+```
+
+Run as root, without `LKX_TARGET`. It was started over SSH with `systemd-run`; starting it by typing at the text console is untested.
+
+### What worked
+
+Tested with screenshots and a temporary virtual mouse and keyboard (Linux's `uinput`).
+
+- The screen at 1280x800, with the hardware cursor reported working.
+- Files (made a folder), Calculator (a sum), Settings (changed the accent colour, opened System), Hardware Probe (opened it), Blocksmith (ran its sample) and Log.
+- Moving and maximising a window, lock and unlock (the user had no password).
+- After a restart of the shell, the accent colour and the new folder were still there.
+- Debian's network addresses were the same after the shell ran.
+- Shut Down ended only the shell: Debian stayed up and the text console came back.
+- The battery reads 100% because VirtualBox gives the VM one.
+
+`tests/linux/test-linux.sh`: 22 pass, 1 fails.
+
+### Problems
+
+Fixed:
+
+1. A clean copy didn't build: `platform/Makefile` had no way to get `build/gen/cursors.c` and the other generated files. Older build folders already had them.
+2. `platform/drm.c` didn't compile: this Debian has no `/usr/include/drm/`. It now also takes the headers from `libdrm-dev`.
+
+Not fixed:
+
+3. Stopping the shell from outside (`systemctl stop`) leaves the console in graphics mode. `drm.c` restores it only on a normal exit, so a crash probably does the same (untested). To restore it, the `KDSETMODE` request on `/dev/tty0` was sent with `KD_TEXT`.
+4. At 1280x800 the 1024x600 wallpaper is centred, with a plain band down each side. The lock screen too. (Stage 5.)
+5. Some text assumes the real machine: Settings says "Changes are saved on the USB stick", and the Users page mentions the EeePC (seen in the code only).
+6. The test "a maximised window's tabs and buttons are in the top bar, and work there" fails: no "unmaximise" in the log. It fails the same way on WSL Ubuntu, so Debian isn't the cause. Why is unchecked.
+7. There's no UK keyboard layout, and the build's default is AZERTY. (Stage 5.)
+
+### Not checked
+
+A person using the mouse and keyboard through VirtualBox (the owner's check), `LKX_TARGET`, running without root, sound, speed, 1 GB of RAM, other screen sizes, plugging devices in and out.
+
+### NetSurf later
+
+Debian has `netsurf-fb` 3.10, but it won't have LiteKern X's window surface. So it would still be built from source as `linux/package/netsurf-lkx/netsurf-lkx.mk` does: NetSurf's `source-full` 3.10 archive (from netsurf-browser.org, not Debian), the four patches, `platform/nsfb_lkx.c`, `download_lkx.c`, the icons and the `sed` edits, turned into a script. It would likely need `bison flex gperf pkg-config xxd` and the development packages for expat, libjpeg, libpng, FreeType, libcurl and OpenSSL. Not tried.
+
 ## Progress
 
-- [ ] 1. Debian in a VM
+- [ ] 1. Debian in a VM (done except the owner's mouse and keyboard check)
 - [ ] 2. One Linux app in a window
 - [ ] 3. Normal use of Linux apps
 - [ ] 4. The Eee PC
