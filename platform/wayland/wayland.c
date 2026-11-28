@@ -19,7 +19,6 @@
 
 #include <drm_fourcc.h>             /* libdrm-dev, as wlroots' headers use it */
 #include <fcntl.h>
-#include <pwd.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -514,32 +513,44 @@ static void on_client_gone(struct wl_listener *l, void *data)
     a->gone_at = now_ms() + GONE_MS;
 }
 
-static void run(const char *program, int fd)
+/* In the new process: the app, as `as` and with nothing of the shell's. */
+static void run(const char *program, int fd, const struct linuxuser *as)
 {
     if (fd == 3)
         fcntl(fd, F_SETFD, 0);          /* dup2 onto itself wouldn't clear CLOEXEC */
     else
         dup2(fd, 3);
+    /* The shell's own input and output may be root's console or its log. */
+    int null = open("/dev/null", O_RDWR);
+    if (null < 0)
+        _exit(126);
+    dup2(null, 0), dup2(null, 1), dup2(null, 2);
     /* Nothing else of the shell's: it holds the disk open (everyone's files
      * and password hashes) and the screen. */
     for (long n = 4, max = sysconf(_SC_OPEN_MAX); n < max; n++)
         close((int)n);
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, 0);
+    for (int s = 1; s < 32; s++)
+        signal(s, SIG_DFL);             /* ignored ones would stay ignored */
+    if (linuxuser_become(as) || (chdir(as->home) && chdir("/")))
+        _exit(126);
+    /* An environment of its own: nothing the shell was started with. */
+    clearenv();
     setenv("WAYLAND_SOCKET", "3", 1);
-    unsetenv("WAYLAND_DISPLAY");
-    unsetenv("DISPLAY");
-    setenv("LANG", "C.UTF-8", 0);       /* a terminal needs UTF-8 */
-    setenv("XDG_RUNTIME_DIR", "/tmp", 0);
-    struct passwd *pw = getpwuid(getuid());
-    if (pw) {
-        setenv("HOME", pw->pw_dir, 0);
-        if (chdir(pw->pw_dir))
-            (void)!chdir("/");
-    }
+    setenv("HOME", as->home, 1);
+    setenv("USER", as->account, 1);
+    setenv("LOGNAME", as->account, 1);
+    setenv("SHELL", "/bin/bash", 1);
+    setenv("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games", 1);
+    setenv("LANG", "C.UTF-8", 1);       /* a terminal needs UTF-8 */
+    setenv("XDG_RUNTIME_DIR", as->runtime, 1);
     execl(program, program, (char *)0);
     _exit(127);
 }
 
-struct wlapp *wlapp_start(struct wm_window *w, const char *program, int *pid)
+struct wlapp *wlapp_start(struct wm_window *w, const char *program, const struct linuxuser *as, int *pid)
 {
     if (start_compositor())
         return 0;
@@ -561,7 +572,7 @@ struct wlapp *wlapp_start(struct wm_window *w, const char *program, int *pid)
     wl_client_add_destroy_listener(a->client, &a->client_gone);
     a->pid = fork();
     if (!a->pid)
-        run(program, sv[1]);
+        run(program, sv[1], as);
     close(sv[1]);
     if (a->pid < 0) {
         wl_client_destroy(a->client);

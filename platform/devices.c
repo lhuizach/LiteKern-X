@@ -299,6 +299,21 @@ static const char *disk_path;
 static int disk_fd = -1, disk_ro;
 static uint32_t disk_sectors;
 
+int plat_disk_private(void)
+{
+    struct stat st;
+    if (disk_fd < 0)
+        return 1;                       /* no disk: nothing to read */
+    if (fstat(disk_fd, &st))
+        return 0;
+    if (!(st.st_mode & S_IRWXO))
+        return 1;
+    if (fchmod(disk_fd, st.st_mode & 07777 & ~S_IRWXO) || fstat(disk_fd, &st) || (st.st_mode & S_IRWXO))
+        return 0;
+    kprintf("disk: closed to other Linux accounts\n");
+    return 1;
+}
+
 static int disk_init(device_t *dev)
 {
     (void)dev;

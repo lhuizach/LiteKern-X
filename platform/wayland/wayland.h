@@ -7,12 +7,14 @@
 #define LKX_WAYLAND_H
 
 #include "kernel/wm.h"
+#include "platform/linuxuser.h"
 
 struct wlapp;
 
 /* Start `program` (a full path) as an app drawing into `w`, over a Wayland
- * connection of its own. Its process ID in *pid; NULL if it couldn't. */
-struct wlapp *wlapp_start(struct wm_window *w, const char *program, int *pid);
+ * connection of its own, as the Linux account `as` (never as the shell's
+ * own). Its process ID in *pid; NULL if it couldn't. */
+struct wlapp *wlapp_start(struct wm_window *w, const char *program, const struct linuxuser *as, int *pid);
 
 /* Everyone's messages: taken and answered. */
 void wlapp_dispatch(void);

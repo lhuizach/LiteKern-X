@@ -23,6 +23,7 @@
 #include "platform/kip.h"
 #include "platform/platform.h"
 #ifdef LKX_WAYLAND
+#include "kernel/users.h"
 #include "platform/wayland/wayland.h"
 #endif
 
@@ -126,9 +127,23 @@ static int start_linux_app(const struct app *a, struct wm_window *w, const char 
     *err = -ENOMEM;
     if (!p)
         return 1;
+    /* Never as the shell's own account, which is root: as the account of
+     * whoever is logged in, or not at all. */
+    *err = -EPERM;
+    if (!plat_disk_private()) {
+        kprintf("lkx: %s: not started: other Linux accounts could read the disk\n", a->name);
+        return 1;
+    }
+    const struct user *who = users_get(users_current());
+    struct linuxuser as;
+    if (!who || linuxuser_prepare(who->name, &as)) {
+        kprintf("lkx: %s: not started: no Linux account for it\n", a->name);
+        return 1;
+    }
+    *err = -ENOMEM;
     uint32_t free_before = pmm_free_frames();
     int pid;
-    struct wlapp *wl = wlapp_start(w, program, &pid);
+    struct wlapp *wl = wlapp_start(w, program, &as, &pid);
     if (!wl)
         return 1;
     memset(p, 0, sizeof(*p));

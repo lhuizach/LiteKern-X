@@ -88,6 +88,11 @@ int lkx_fds(struct pollfd *out, int max);
 /* ms until an app's timer (or the watchdog) wants a turn; -1: none. */
 int lkx_next_ms(void);
 
+/* Is the disk closed to other Linux accounts (devices.c)? It holds every
+ * user's files and password hashes. A file anyone could read is closed to
+ * them first. 1 if it is now. */
+int plat_disk_private(void);
+
 /* Networking (platform/net.c): started once the disk is read; looked after
  * from the loop (it rate-limits itself). */
 void net_init(void);

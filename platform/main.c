@@ -37,6 +37,9 @@
 #include "kernel/users.h"
 #include "kernel/wm.h"
 #include "defaults.h"
+#ifdef LKX_WAYLAND
+#include "platform/linuxuser.h"
+#endif
 
 #include <poll.h>
 #include <stdio.h>
@@ -84,6 +87,9 @@ void plat_wait(int ms)
 
 void plat_exit(int code)
 {
+#ifdef LKX_WAYLAND
+    linuxuser_end_all();
+#endif
     if (be)
         be->close();
     fflush(stdout);

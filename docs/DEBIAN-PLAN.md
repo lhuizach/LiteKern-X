@@ -191,7 +191,7 @@ Tested in the VM with screenshots and the virtual mouse and keyboard. There is n
 
 ### Limits
 
-- **Anyone using LiteKern X gets a root terminal.** Linux apps run as the same Linux user as the shell, which is root for now, so LiteKern X's users and permissions don't apply to them. A user with no password can read and change everything. Needs deciding in stage 3, and the shell off root in stage 4.
+- **Anyone using LiteKern X gets a root terminal.** Linux apps run as the same Linux user as the shell, which is root for now, so LiteKern X's users and permissions don't apply to them. A user with no password can read and change everything. Needs deciding in stage 3, and the shell off root in stage 4. (Fixed in stage 3, part 1.)
 - One app is offered, with one window. No popups or menus, subsurfaces, copy and paste, the app's own pointer shapes, or window titles from the app.
 - A program started from the terminal can't open a window.
 - Each new picture is copied whole; only the app's changed areas would be less work. Speed on the Eee PC is unmeasured.
@@ -200,10 +200,50 @@ Tested in the VM with screenshots and the virtual mouse and keyboard. There is n
 - The window's bottom corners show small notches.
 - The keyboard layout is the one LiteKern X had when the first Linux app started.
 
+## Stage 3 results
+
+The parts, in order: 1 users and safety, 2 app windows, 3 menus, 4 the app list, 5 copy and paste, 6 X11 apps through Xwayland. The lock screen must block input to whatever each part adds. Rough estimate for all six: 14 to 26 hours of work.
+
+Not part of it: copy and paste with LiteKern X's own apps, and showing Linux apps' files in LiteKern X's Files.
+
+### Part 1: users and safety (28 Nov 2026)
+
+Linux apps no longer run as root. Each LiteKern user's apps run as a Linux account of that user's own (the owner chose this over one shared account).
+
+How it works (`platform/linuxuser.c`):
+
+- The account is made the first time that user opens a Linux app: `lkx1`, `lkx2`..., user IDs from 2000000000, password locked, no extra groups, a private home in `/var/lib/lkx/home`. Debian keeps which user has which in `/var/lib/lkx/users`. An ID is never used twice.
+- An app gets its own environment, `/dev/null` for its input and output, its own session, a private `XDG_RUNTIME_DIR` in `/run/lkx`, and no way to gain rights (`no_new_privs`).
+- Logging out or switching user stops everything that account is running, background programs too. So do Shut Down, Restart and the next start of the shell.
+- Renaming a user keeps their account. Removing one deletes the account; the home folder is deleted too, or with Keep Files it stays, for root alone.
+- A disk image that other Linux accounts could read is closed to them before the first app starts.
+- If any of this fails, the app doesn't start. It's never run as root instead.
+
+Tested in the VM:
+
+- From the terminal, 17 attempts were refused, among them reading the disk image or `/etc/shadow`, writing in `/etc`, opening the keyboard, screen, console or memory, signalling the shell, and `su`.
+- As a second user: the first user's home, runtime folder and `/tmp` file couldn't be opened.
+- A background program ended at log out, at Shut Down, and, left over, at the next start.
+- Add, rename, remove with Keep Files and with Delete Files.
+- With a damaged account list the terminal didn't start and no window stayed.
+- Over 21 rounds of opening and closing, the shell's memory and open files didn't change (40,784 KiB, 37 files), and no processes were left.
+- `tests/linux/test-linux.sh` on Debian: 22 pass, and problem 6 still fails. Not run on WSL this time. There's still no automatic test of the Wayland build.
+
+Limits:
+
+- The shell itself still runs as root, and reads what apps send it. Stage 4.
+- Users are only as separate as their LiteKern passwords: anyone can log in as a user with none.
+- A LiteKern admin gets no extra rights in Linux, and `su` doesn't work in the terminal. Installing software needs Debian's console or SSH.
+- Accounts are matched by name. Another disk image with a user of the same name gets the same Linux folder.
+- Otherwise these are ordinary Linux accounts: they can use the network and read what Debian lets any account read. Nothing limits how much memory, disk or how many processes they use.
+- A removed user's files outside their home, in `/tmp` for one, stay.
+- If the shell crashes, an account's background programs run until it next starts.
+- Not tried: whether an account could set up SSH access to itself.
+
 ## Progress
 
 - [x] 1. Debian in a VM (problems 3 to 7 still open)
 - [x] 2. One Linux app in a window (limits above)
-- [ ] 3. Normal use of Linux apps
+- [ ] 3. Normal use of Linux apps (part 1 of 6 done)
 - [ ] 4. The Eee PC
 - [ ] 5. Other PCs and an installer

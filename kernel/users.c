@@ -7,6 +7,9 @@
 #include "kernel/sha256.h"
 #include "kernel/string.h"
 #include "kernel/timing.h"
+#ifdef LKX_WAYLAND
+#include "platform/linuxuser.h"     /* Linux apps run as an account of each user's */
+#endif
 
 #define FILE_NAME "users.txt"
 #define TEXT_MAX  (USERS_MAX * 160 + 128)
@@ -141,6 +144,9 @@ const char *users_bad_name(const char *name)
 
 void users_load(void)
 {
+#ifdef LKX_WAYLAND
+    linuxuser_end_all();                    /* anything a crash left running */
+#endif
     static char text[TEXT_MAX + 1];
     int n = settings_read_file(FILE_NAME, text, TEXT_MAX);
     count = 0;
@@ -229,6 +235,10 @@ int users_current(void)
 
 void users_set_current(int i)
 {
+#ifdef LKX_WAYLAND
+    if (current >= 0 && current != i)
+        linuxuser_end(users[current].name);     /* logged out: nothing of theirs runs on */
+#endif
     current = i >= 0 && i < count ? i : -1;
     if (current >= 0) {
         kprintf("users: %s logged in\n", users[current].name);
@@ -319,6 +329,9 @@ int users_rename(int i, const char *name)
     memcpy(users[i].name, name, strlen(name) + 1);
     save();
     settings_user_renamed(old, name);       /* their folders follow */
+#ifdef LKX_WAYLAND
+    linuxuser_renamed(old, name);
+#endif
     return 0;
 }
 
@@ -350,6 +363,9 @@ int users_remove(int i, int delete_files)
         return -EBUSY;
     kprintf("users: removed %s%s\n", users[i].name, delete_files ? " and their files" : "");
     settings_user_removed(users[i].name, delete_files);
+#ifdef LKX_WAYLAND
+    linuxuser_removed(users[i].name, delete_files);
+#endif
     memmove(&users[i], &users[i + 1], sizeof(users[0]) * (size_t)(count - i - 1));
     count--;
     if (current > i)
