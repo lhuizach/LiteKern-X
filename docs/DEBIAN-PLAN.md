@@ -149,6 +149,57 @@ Not fixed:
 
 Debian has `netsurf-fb` 3.10, but it won't have LiteKern X's window surface. So it would still be built from source as `linux/package/netsurf-lkx/netsurf-lkx.mk` does: NetSurf's `source-full` 3.10 archive (from netsurf-browser.org, not Debian), the four patches, `platform/nsfb_lkx.c`, `download_lkx.c`, the icons and the `sed` edits, turned into a script. It would likely need `bison flex gperf pkg-config xxd` and the development packages for expat, libjpeg, libpng, FreeType, libcurl and OpenSSL. Not tried.
 
+## Stage 2 results (28 Nov 2026)
+
+`foot` 1.13.1, a terminal, runs in a LiteKern X window in the stage 1 VM.
+
+### How it works
+
+- wlroots 0.15.1 (Debian's, 32-bit) only speaks the Wayland protocol. It runs no backend: `platform/drm.c` keeps the screen and the input devices.
+- `platform/wayland/wayland.c` copies the app's picture into its window (software, `wl_shm`) and turns the window's events into the app's keys and pointer. It also stands in for the screen's `wl_output`, which wlroots only makes for a backend.
+- Each app gets a private connection (a socket pair, `WAYLAND_SOCKET`). There is no shared Wayland socket.
+- To the desktop it's an app like the others: `platform/lkx.c` starts it, gives it turns and ends it. Apps are listed in `linux/debian/apps/<name>/`: a `kerns.json`, and a file `wayland` naming the program.
+- It's built only with `WAYLAND=1`, into `build-linux-wayland/`. Without it, as for Buildroot and the tests, none of it is built.
+- `wayland.c` is built without `_TIME_BITS=64`, to match Debian's 32-bit libraries.
+- Changes to shared code: a window can ask for key releases (`kernel/wm.c`), and the Super+L fix below (`kernel/desktop.c`).
+
+### Building and running
+
+Also needed: `libdrm-dev libwlroots-dev libwayland-dev wayland-protocols pkg-config foot` (and the DejaVu fonts, which came with them).
+
+```sh
+make -f platform/Makefile WAYLAND=1 KEYBOARD=qwerty
+LKX_APPS=$PWD/build-linux-wayland build-linux-wayland/lkx-shell --backend drm --disk /root/disk.img --keyboard qwerty
+```
+
+### What worked
+
+Tested in the VM with screenshots and the virtual mouse and keyboard. There is no automatic test of the Wayland build yet.
+
+- Opening from the app list; typing, Shift, Ctrl+C, arrows, a held key repeating; the wheel; selecting text by dragging.
+- Maximise and restore (the terminal's rows and columns follow), minimise, and keys going to another app in front.
+- 20 rounds of opening and closing, by the close button and by `exit`: no processes left, and the shell's memory and open files stayed about the same (27,252 to 27,260 KiB, 29 files).
+- Closing with a program running ended both. A killed `foot` and a frozen one were cleared away, and the shell carried on. A missing program is logged and no window stays.
+- Lock screen (with a password): keys, clicks and the wheel there didn't reach the terminal. A key held while locking didn't stay held.
+- Logging in as another user closed the terminal and what was running in it first.
+- With `yes` flooding it for a few seconds, the shell used about 6% of a processor and `foot` 32%. With an idle terminal, the shell used 0.02 s in 10 s. `foot` took about 10 MB.
+
+### Found and fixed
+
+1. The terminal inherited the shell's open disk image, which holds every user's files and password hashes. An app now gets only its own connection (and the standard three).
+2. Older than this stage: after Super+L and unlocking, `l` alone locked again, because the lock screen got Super's release.
+
+### Limits
+
+- **Anyone using LiteKern X gets a root terminal.** Linux apps run as the same Linux user as the shell, which is root for now, so LiteKern X's users and permissions don't apply to them. A user with no password can read and change everything. Needs deciding in stage 3, and the shell off root in stage 4.
+- One app is offered, with one window. No popups or menus, subsurfaces, copy and paste, the app's own pointer shapes, or window titles from the app.
+- A program started from the terminal can't open a window.
+- Each new picture is copied whole; only the app's changed areas would be less work. Speed on the Eee PC is unmeasured.
+- The screen saver blocks input by the same check as the lock screen, but that wasn't tried.
+- Only `foot` has been tried: other apps may need more of Wayland.
+- The window's bottom corners show small notches.
+- The keyboard layout is the one LiteKern X had when the first Linux app started.
+
 ## Progress
 
 - [x] 1. Debian in a VM (problems 3 to 7 still open)

@@ -159,6 +159,9 @@ struct gfx_rect wm_bounds(const struct wm_window *w);
 /* From the input loop. Coordinates are the screen's. wm_input_mouse
  * returns 1 if a window took it (anything over a window, or a drag). */
 void wm_input_key(const struct key_event *key);
+/* Tell this window of keys going up too (a Linux app on Debian,
+ * platform/wayland/): LiteKern X's own apps only hear of presses. */
+void wm_set_wants_releases(struct wm_window *w);
 int wm_input_mouse(int x, int y, uint8_t buttons);
 /* The wheel turned `notches` (> 0 down) with the pointer at x, y: to the
  * window under it (focused or not), if over its content. 1 if one took it. */

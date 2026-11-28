@@ -1691,6 +1691,7 @@ int desktop_input_key(const struct key_event *k)
             menu_set(0);
         shell_flush();
         kprintf("shell: lock (Super+L)\n");
+        super = 0;              /* the lock screen gets its release, not us */
         lockscreen_lock();
         return 1;
     }

@@ -51,6 +51,7 @@ struct wm_window {
     struct gfx_surface content;
     struct wm_event queue[QUEUE];
     int qhead, qtail;
+    int wants_releases;         /* told of keys going up too */
     const void *owner;
 };
 
@@ -872,9 +873,14 @@ void wm_draw(struct gfx_surface *dst, int ox, int oy)
 
 void wm_input_key(const struct key_event *key)
 {
-    if (!focus || focus->minimised || !key->pressed)
+    if (!focus || focus->minimised || (!key->pressed && !focus->wants_releases))
         return;
     push(focus, (struct wm_event){ .type = WM_EVENT_KEY, .key = *key });
+}
+
+void wm_set_wants_releases(struct wm_window *w)
+{
+    w->wants_releases = 1;
 }
 
 /* Which edges of w a point is on (for resizing), or 0. */

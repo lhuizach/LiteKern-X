@@ -43,7 +43,7 @@ LiteKern X is a clean-slate rewrite of LiteKern, which was a from-scratch kernel
 
 - **Linux underneath:** the Linux kernel provides hardware support, so drivers just work.
 - **Networking:** Ethernet and Wi-Fi.
-- **Real windows:** move them, minimise, maximise with several apps open at once. Windows will soon run on X11 (see STATUS).
+- **Real windows:** move them, minimise, maximise with several apps open at once. Other Linux apps in these windows are on the way, using Wayland (see STATUS).
 - **A dock and an app menu:** favourites stay in the dock; open apps show a dot underneath.
 - **Web browser:** a custom browser built on NetSurf, with JavaScript support coming (see STATUS).
 
@@ -79,7 +79,7 @@ To run it on a real Eee PC 1000HE, see [Testing on the Eee PC](docs/HARDWARE-TES
 
 **In progress:**
 
-- X11 window support.
+- Ordinary Linux apps in LiteKern X windows (Wayland), on the Debian version first. X11 apps would come later, through Xwayland.
 - JavaScript in the browser.
 
 **Next:**

@@ -1,0 +1,8 @@
+{
+  "name": "Terminal",
+  "entry": "terminal.lkx",
+  "version": "1.0",
+  "order": 50,
+  "width": 760,
+  "height": 480
+}

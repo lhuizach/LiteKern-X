@@ -22,6 +22,9 @@
 #include "kernel/wm.h"
 #include "platform/kip.h"
 #include "platform/platform.h"
+#ifdef LKX_WAYLAND
+#include "platform/wayland/wayland.h"
+#endif
 
 #include <dirent.h>
 #include <poll.h>
@@ -50,6 +53,7 @@ struct proc {
     uint32_t last_call_ms;
     uint32_t timer_ms, timer_due;
     uint32_t free_before;
+    struct wlapp *wl;       /* an ordinary Linux app (platform/wayland/): no socket */
 };
 
 static struct proc procs[PROC_MAX];
@@ -94,6 +98,52 @@ static int timer_due(const struct proc *p)
     return p->timer_ms && (int32_t)(uptime_ms() - p->timer_due) >= 0;
 }
 
+#ifdef LKX_WAYLAND
+/* An ordinary Linux app has, where its program would be, a file "wayland"
+ * naming the one to run (linux/debian/apps/). 1 if `a` is one: *err says
+ * how starting it went. */
+static int start_linux_app(const struct app *a, struct wm_window *w, const char *path, int *err)
+{
+    char file[560], program[256] = "";
+    const char *slash = strrchr(path, '/');
+    snprintf(file, sizeof(file), "%.*s/wayland", slash ? (int)(slash - path) : 1, slash ? path : ".");
+    FILE *f = fopen(file, "r");
+    if (!f)
+        return 0;
+    if (!fgets(program, sizeof(program), f))
+        program[0] = 0;
+    fclose(f);
+    program[strcspn(program, "\r\n")] = 0;
+    *err = -ENOENT;
+    if (access(program, X_OK)) {
+        kprintf("lkx: %s: %s isn't installed\n", a->name, program);
+        return 1;
+    }
+    struct proc *p = 0;
+    for (int i = 0; i < PROC_MAX && !p; i++)
+        if (!procs[i].used)
+            p = &procs[i];
+    *err = -ENOMEM;
+    if (!p)
+        return 1;
+    uint32_t free_before = pmm_free_frames();
+    int pid;
+    struct wlapp *wl = wlapp_start(w, program, &pid);
+    if (!wl)
+        return 1;
+    memset(p, 0, sizeof(*p));
+    p->used = 1;
+    p->app = a;
+    p->win = w;
+    p->pid = pid;
+    p->sock = -1;
+    p->wl = wl;
+    p->free_before = free_before;
+    *err = 0;
+    return 1;
+}
+#endif
+
 int lkx_start(const struct app *a, struct wm_window *w)
 {
     /* "apps/files/files.lkx" -> build-linux/apps/files/files */
@@ -103,6 +153,11 @@ int lkx_start(const struct app *a, struct wm_window *w)
     size_t n = strlen(path);
     if (n > 4 && !strcmp(path + n - 4, ".lkx"))
         path[n - 4] = '\0';
+#ifdef LKX_WAYLAND
+    int err;
+    if (start_linux_app(a, w, path, &err))
+        return err;
+#endif
     if (access(path, X_OK)) {
         kprintf("lkx: %s: program missing\n", a->name);
         return -ENOENT;
@@ -173,7 +228,13 @@ static void ended(struct proc *p)
     const struct app *a = p->app;
     struct wm_window *w = p->win;
     int status = 0;
-    close(p->sock);
+    if (p->sock >= 0)
+        close(p->sock);
+#ifdef LKX_WAYLAND
+    if (p->wl)
+        wlapp_free(p->wl);      /* its process has exited (wlapp_turn) */
+    p->wl = 0;
+#endif
     if (p->hung)
         kill(p->pid, SIGKILL);
     waitpid(p->pid, &status, 0);
@@ -372,10 +433,20 @@ static int handle(struct proc *p)
 int lkx_schedule(void)
 {
     int ran = 0;
+#ifdef LKX_WAYLAND
+    wlapp_dispatch();
+#endif
     for (int i = 0; i < PROC_MAX; i++) {
         struct proc *p = &procs[i];
         if (!p->used)
             continue;
+#ifdef LKX_WAYLAND
+        if (p->wl) {
+            if (wlapp_turn(p->wl))
+                ended(p);
+            continue;
+        }
+#endif
         /* Its calls: answered one after another, up to a turn's worth, so
          * input and the desktop still get theirs. */
         for (int n = 0; n < 64 && p->used; n++) {
@@ -412,8 +483,12 @@ int lkx_fds(struct pollfd *out, int max)
 {
     int n = 0;
     for (int i = 0; i < PROC_MAX && n < max; i++)
-        if (procs[i].used)
+        if (procs[i].used && procs[i].sock >= 0)
             out[n++] = (struct pollfd){ procs[i].sock, POLLIN, 0 };
+#ifdef LKX_WAYLAND
+    if (wlapp_fd() >= 0 && n < max)
+        out[n++] = (struct pollfd){ wlapp_fd(), POLLIN, 0 };
+#endif
     return n;
 }
 
@@ -425,6 +500,11 @@ int lkx_next_ms(void)
         if (!p->used)
             continue;
         int ms = -1;
+#ifdef LKX_WAYLAND
+        if (p->wl)
+            ms = wlapp_due_ms(p->wl);
+        else
+#endif
         if (p->waiting && p->timer_ms)
             ms = (int32_t)(p->timer_due - uptime_ms()) < 0 ? 0 : (int)(p->timer_due - uptime_ms());
         else if (!p->waiting)

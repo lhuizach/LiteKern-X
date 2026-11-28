@@ -13,7 +13,11 @@
 
 MAKEFLAGS += -r      # no built-in rules: they'd guess at the .d files
 
-LBUILD ?= build-linux
+# WAYLAND=1: ordinary Linux apps in LiteKern windows (Debian, with
+# libwlroots-dev and wayland-protocols; docs/DEBIAN-PLAN.md stage 2), built
+# apart. Without it none of it is built, as for Buildroot and the tests.
+WAYLAND ?= 0
+LBUILD ?= build-linux$(if $(filter 1,$(WAYLAND)),-wayland)
 KBUILD ?= build
 SELFTEST ?=
 EXTRA_APPS ?=
@@ -23,6 +27,21 @@ CFLAGS := -m32 -std=gnu11 -O2 -g -Wall -Wextra -Werror -fno-strict-aliasing \
           -Iplatform/include -I. -I$(KBUILD)/gen -DLKX_LINUX \
           -D_FILE_OFFSET_BITS=64 -D_TIME_BITS=64   # 32-bit, but big files and inodes (Windows drives)
 LDFLAGS := -m32
+
+ifeq ($(WAYLAND),1)
+CFLAGS += -DLKX_WAYLAND
+WL_PKGS := wlroots wayland-server xkbcommon
+WL_LIBS  = $(shell pkg-config --libs $(WL_PKGS))
+XDG_XML := /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
+WL_HDR  := $(LBUILD)/wayland/xdg-shell-protocol.h
+# As Debian's libraries are built: their 32-bit time_t, so no _TIME_BITS=64.
+WL_CFLAGS = $(filter-out -D_TIME_BITS=64,$(CFLAGS)) -DWLR_USE_UNSTABLE -Wno-unused-parameter \
+            -I$(LBUILD)/wayland $(shell pkg-config --cflags $(WL_PKGS))
+WL_OBJS := $(LBUILD)/wayland/wayland.o
+# The apps it offers: linux/debian/apps/<name>/, each a kerns.json and a
+# "wayland" file naming the program.
+WL_APPS := $(patsubst linux/debian/%,$(LBUILD)/%,$(wildcard linux/debian/apps/*/*))
+endif
 
 # The kernel code that comes along unchanged.
 KERNEL_C := appreg apps console cursor deflate desktop driver errno fat32 font gfx icon \
@@ -49,10 +68,10 @@ OBJS := $(patsubst %.c,$(LBUILD)/%.o,$(TEST_C)) \
         $(patsubst %,$(LBUILD)/kernel/%.o,$(KERNEL_C)) \
         $(patsubst %,$(LBUILD)/gen/%.o,$(GEN_C)) \
         $(patsubst platform/%.c,$(LBUILD)/platform/%.o,$(PLATFORM_C)) \
-        $(LBUILD)/gen/vgafont.o
+        $(LBUILD)/gen/vgafont.o $(WL_OBJS)
 
 .PHONY: all run kernel-build clean
-all: $(LBUILD)/lkx-shell $(APP_BINS)
+all: $(LBUILD)/lkx-shell $(APP_BINS) $(WL_APPS)
 
 define APP_RULE
 $(LBUILD)/apps/$(notdir $(1))/%.o: $(1)/%.c | kernel-build
@@ -81,7 +100,22 @@ endif
 $(patsubst %,$(KBUILD)/gen/%.c,$(GEN_C)): | kernel-build ;
 
 $(LBUILD)/lkx-shell: $(OBJS)
-	$(CC) $(LDFLAGS) -o $@ $(OBJS)
+	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(WL_LIBS)
+
+ifeq ($(WAYLAND),1)
+$(WL_HDR): $(XDG_XML)
+	@mkdir -p $(dir $@)
+	wayland-scanner server-header $< $@
+
+$(LBUILD)/wayland/wayland.o: platform/wayland/wayland.c $(WL_HDR) | kernel-build
+	@mkdir -p $(dir $@)
+	$(CC) $(WL_CFLAGS) -MMD -MP -c -o $@ $<
+
+$(LBUILD)/apps/%: linux/debian/apps/%
+	@mkdir -p $(dir $@)
+	cp $< $@
+-include $(WL_OBJS:.o=.d)
+endif
 
 $(LBUILD)/kernel/%.o: kernel/%.c | kernel-build
 	@mkdir -p $(dir $@)
