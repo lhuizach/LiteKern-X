@@ -208,7 +208,7 @@ Not part of it: copy and paste with LiteKern X's own apps, and showing Linux app
 
 ### Part 1: users and safety (28 Nov 2026)
 
-Linux apps no longer run as root. Each LiteKern user's apps run as a Linux account of that user's own (the owner chose this over one shared account).
+Linux apps no longer run as root. Each LiteKern user's apps run as a Linux account of that user's own (the owner chose this over one shared account). The owner then tried it in the VM: it all worked well.
 
 How it works (`platform/linuxuser.c`):
 
