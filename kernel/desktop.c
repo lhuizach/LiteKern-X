@@ -27,6 +27,9 @@
 #include "kernel/cursor.h"
 #include "defaults.h"
 #include "kernel/wm.h"
+#ifdef LKX_WAYLAND
+#include "platform/desktopapps.h"
+#endif
 
 #define GRID_TOP 48         /* gap between the top bar and the app menu */
 #define TILE_RADIUS 12
@@ -1056,8 +1059,9 @@ static void draw_grid(void)
                                  same(h, pressed) ? A_PRESSED : A_HOVER);
         const struct app *a = &builtin_apps[i];
         draw_icon(a, tile_icon_rect(i), 255);
-        text_draw(VS, VX(r.x + (r.w - text_width(a->name, TEXT_BODY)) / 2), VY(r.y + 14 + 48 + 10), a->name,
-                  TEXT_BODY, SHELL_FG);
+        int room = r.w - 2, wide = text_width(a->name, TEXT_BODY);     /* a long name is cut short */
+        text_draw_fit(VS, VX(r.x + (r.w - (wide < room ? wide : room)) / 2), VY(r.y + 14 + 48 + 10), a->name,
+                      room, TEXT_BODY, SHELL_FG);
     }
 }
 
@@ -1339,6 +1343,10 @@ static void set_grid(int open)
     if (grid_open == open)
         return;
     grid_open = open;
+#ifdef LKX_WAYLAND
+    if (open)
+        desktopapps_scan();         /* one installed since the last look */
+#endif
     kprintf("desktop: app menu %s\n", open ? "open" : "closed");
     if (open)
         wm_pointer_gone();

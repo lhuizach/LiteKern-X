@@ -12,7 +12,9 @@
 struct wlapp;
 
 /* Start `command` (a program's full path, then any options, split at
- * spaces) as an app drawing into `w`, over a Wayland connection of its own, as the Linux account `as` (never as the shell's
+ * spaces, or each word ended by 0x1f: platform/desktopapps.h) as an app
+ * drawing into `w`, over a Wayland connection of its own, as the Linux
+ * account `as` (never as the shell's
  * own). Its process ID in *pid; NULL if it couldn't. */
 struct wlapp *wlapp_start(struct wm_window *w, const char *command, const struct linuxuser *as, int *pid);
 

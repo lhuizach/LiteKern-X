@@ -22,7 +22,11 @@ struct app {
     int pinned;             /* a favourite: always in the dock (kerns.json "pinned") */
 };
 
+#ifdef LKX_WAYLAND
+#define APPS_MAX 32     /* Debian's installed apps too; four rows at 1024x600 */
+#else
 #define APPS_MAX 16
+#endif
 extern struct app builtin_apps[APPS_MAX];
 extern int builtin_app_count;
 

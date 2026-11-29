@@ -24,6 +24,7 @@
 #include "platform/platform.h"
 #ifdef LKX_WAYLAND
 #include "kernel/users.h"
+#include "platform/desktopapps.h"
 #include "platform/wayland/wayland.h"
 #endif
 
@@ -108,16 +109,23 @@ static int start_linux_app(const struct app *a, struct wm_window *w, const char 
     char file[560], program[256] = "";
     const char *slash = strrchr(path, '/');
     snprintf(file, sizeof(file), "%.*s/wayland", slash ? (int)(slash - path) : 1, slash ? path : ".");
-    FILE *f = fopen(file, "r");
-    if (!f)
-        return 0;
-    if (!fgets(program, sizeof(program), f))
-        program[0] = 0;
-    fclose(f);
-    program[strcspn(program, "\r\n")] = 0;
+    /* Or it's one of Debian's installed apps (platform/desktopapps.h). */
+    const char *installed = desktopapps_command(a->lkx);
+    if (installed) {
+        snprintf(program, sizeof(program), "%s", installed);
+    } else {
+        FILE *f = fopen(file, "r");
+        if (!f)
+            return 0;
+        if (!fgets(program, sizeof(program), f))
+            program[0] = 0;
+        fclose(f);
+        program[strcspn(program, "\r\n")] = 0;
+    }
     *err = -ENOENT;
     char only[256];                     /* the program, without what follows it */
-    snprintf(only, sizeof(only), "%.*s", (int)strcspn(program, " "), program);
+    static const char ends[] = { ' ', DESKTOPAPPS_END, 0 };
+    snprintf(only, sizeof(only), "%.*s", (int)strcspn(program, ends), program);
     if (access(only, X_OK)) {
         kprintf("lkx: %s: %s isn't installed\n", a->name, only);
         return 1;

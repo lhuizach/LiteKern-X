@@ -8,6 +8,9 @@
 #include "kernel/status.h"
 #include "kernel/theme.h"
 #include "kernel/wm.h"
+#ifdef LKX_WAYLAND
+#include "platform/desktopapps.h"
+#endif
 
 #define LOG_FG 0xc8d0dc     /* the console's usual text colour */
 
@@ -102,4 +105,7 @@ void apps_init(void)
     builtin_app_count = 0;
     lkx_register_all();
     apps_add(&log_app);
+#ifdef LKX_WAYLAND
+    desktopapps_scan();             /* Debian's installed apps, after ours */
+#endif
 }

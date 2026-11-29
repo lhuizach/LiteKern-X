@@ -21,6 +21,7 @@
  * a callback). */
 #include "platform/wayland/wayland.h"
 #include "kernel/desktop.h"
+#include "platform/desktopapps.h"
 #include "kernel/keymap.h"
 #include "kernel/lockscreen.h"
 #include "kernel/printk.h"
@@ -1281,12 +1282,15 @@ static void run(const char *command, int fd, const struct linuxuser *as)
     setenv("XDG_RUNTIME_DIR", as->runtime, 1);
     setenv("GDK_BACKEND", "wayland", 1);
     setenv("NO_AT_BRIDGE", "1", 1);     /* no accessibility service to look for */
-    /* The program and its options, split at spaces (no shell, no quotes). */
+    /* The program and its options (no shell): each word ended by DESKTOPAPPS_END,
+     * so that one may hold a space (platform/desktopapps.h), or else split at
+     * spaces. */
+    const char *between = strchr(command, DESKTOPAPPS_END) ? (const char[]){ DESKTOPAPPS_END, 0 } : " ";
     static char words[256];
     char *argv[16];
     int n = 0;
     snprintf(words, sizeof(words), "%s", command);
-    for (char *s = strtok(words, " "); s && n < 15; s = strtok(0, " "))
+    for (char *s = strtok(words, between); s && n < 15; s = strtok(0, between))
         argv[n++] = s;
     argv[n] = 0;
     if (n)

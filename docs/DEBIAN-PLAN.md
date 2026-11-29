@@ -320,6 +320,26 @@ Limits:
 - Not tried: tooltips, the screen saver with a menu open, moving through a menu with the arrow keys, scrolling a long menu, dragging from a menu title to an item in one press, and the shell's memory over many rounds.
 - Only `mousepad`'s menus have been tried. There's still no automatic test of the Wayland build.
 
+### Part 4: the app list (29 Nov 2026)
+
+Apps installed on Debian show in LiteKern X's app menu, after its own, without adding anything by hand.
+
+How it works (`platform/desktopapps.c`):
+
+- It reads the `.desktop` entries in `/usr/local/share/applications` and `/usr/share/applications`, at boot and each time the app menu opens, so one installed meanwhile appears without a restart. What users put in their own home isn't read.
+- Left out: hidden entries, ones that need a terminal, another desktop's own, ones whose program is missing, `footclient`, and entries for a program already in `linux/debian/apps/` (`foot`, `mousepad`).
+- The `Exec` line is split into words without a shell; places for files to open are dropped. Like every Linux app, it runs as the user's own account.
+- Room for 32 apps in all, four rows at 1024x600. Long names are shortened.
+
+Tested on Debian in a hidden copy at 1024x600 with temporary made-up entries: eight that must stay hidden did; one with a quoted value launched and took typing; one added while running appeared; with 40 more, the list stopped at 32. The VM's own seven entries are all ones to leave out, so **no really new app has been tried**.
+
+Limits:
+
+- An installed app shows its first letter, not its icon.
+- A removed app stays listed until the shell restarts; opening it does nothing.
+- Names are the untranslated ones, plain ASCII, at most 23 characters.
+- Nothing checks that an app can work: ones needing X11 (part 6), a D-Bus session or more of Wayland may not.
+
 ## Starting at boot (added by the owner, 29 Nov 2026)
 
 `linux/debian/autostart/install.sh DISK.img` makes Debian start straight into LiteKern X: no GRUB menu, no Debian login. LiteKern X's own login stays for users with a password.
@@ -337,6 +357,6 @@ On a screen bigger than the 1024x600 wallpapers, the Linux builds now enlarge th
 
 - [x] 1. Debian in a VM (problems 3 to 7 still open)
 - [x] 2. One Linux app in a window (limits above)
-- [ ] 3. Normal use of Linux apps (parts 1 to 3 of 7 done)
+- [ ] 3. Normal use of Linux apps (parts 1 to 4 of 7 done)
 - [ ] 4. The Eee PC
 - [ ] 5. Other PCs and an installer
