@@ -1,0 +1,39 @@
+# LiteKern X's boot screen (docs/DEBIAN-PLAN.md, "A boot screen"): the logo,
+# and under it the ring of dots of the system's loader (kernel/wm.c). Pictures
+# only: text would need another Plymouth package.
+
+Window.SetBackgroundTopColor(0.133, 0.133, 0.149);
+Window.SetBackgroundBottomColor(0.133, 0.133, 0.149);
+
+middle_x = Window.GetX() + Window.GetWidth() / 2;
+middle_y = Window.GetY() + Window.GetHeight() / 2;
+
+logo.image = Image("logo.png");
+logo.sprite = Sprite(logo.image);
+logo.sprite.SetPosition(middle_x - logo.image.GetWidth() / 2,
+                        middle_y - logo.image.GetHeight() / 2 - 40, 1);
+
+dot.image = Image("dot.png");
+at_x[0] = 0;   at_y[0] = -22;
+at_x[1] = 16;  at_y[1] = -16;
+at_x[2] = 22;  at_y[2] = 0;
+at_x[3] = 16;  at_y[3] = 16;
+at_x[4] = 0;   at_y[4] = 22;
+at_x[5] = -16; at_y[5] = 16;
+at_x[6] = -22; at_y[6] = 0;
+at_x[7] = -16; at_y[7] = -16;
+for (i = 0; i < 8; i++) {
+    ring[i] = Sprite(dot.image);
+    ring[i].SetPosition(middle_x + at_x[i] - dot.image.GetWidth() / 2,
+                        middle_y + 100 + at_y[i] - dot.image.GetHeight() / 2, 1);
+}
+
+# Called about 50 times a second: the brightest dot moves on every fifth.
+ticks = 0;
+fun turn() {
+    lead = Math.Int(ticks / 5) % 8;
+    for (i = 0; i < 8; i++)
+        ring[i].SetOpacity(1 - 0.11 * ((lead - i + 8) % 8));
+    ticks++;
+}
+Plymouth.SetRefreshFunction(turn);

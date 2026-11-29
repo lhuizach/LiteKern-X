@@ -36,10 +36,13 @@ systemctl disable getty@tty1.service     # still started if LiteKern X fails
 grub=/etc/default/grub
 [ -e "$grub.before-litekernx" ] || cp "$grub" "$grub.before-litekernx"
 sed -i -e '/^GRUB_TIMEOUT=/d' -e '/^GRUB_TIMEOUT_STYLE=/d' -e '/^GRUB_CMDLINE_LINUX_DEFAULT=/d' "$grub"
-cat >> "$grub" <<'EOF'
+# "splash" shows the boot screen, if linux/debian/bootsplash/ installed it.
+splash=
+[ -d /usr/share/plymouth/themes/litekernx ] && splash=" splash"
+cat >> "$grub" <<EOF
 GRUB_TIMEOUT=1
 GRUB_TIMEOUT_STYLE=hidden
-GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3 vt.global_cursor_default=0"
+GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3 vt.global_cursor_default=0$splash"
 EOF
 update-grub
 echo "done: restart to start straight into LiteKern X"

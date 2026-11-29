@@ -422,6 +422,18 @@ Tested in the VM: restart from outside, Restart and Shut Down from LiteKern X's 
 
 On a screen bigger than the 1024x600 wallpapers, the Linux builds now enlarge them to fill it (they were centred, with flat bars around). At 1280x800 about 6% of the width is cut off.
 
+## A boot screen (asked by the owner, 29 Nov 2026)
+
+LiteKern X's logo and its loader's ring of dots replace the startup messages. `linux/debian/bootsplash/install.sh` sets it up, after the autostart script. It needs Debian's `plymouth` package (with `libplymouth5`, 248 kB together).
+
+- It is a Plymouth theme that uses only pictures. Plymouth starts from the early startup files (initramfs), and the graphics driver is in them too (`FRAMEBUFFER=y`). That made those files about 7 MB bigger (47 MB). In the VM the driver started at 1.2 to 5.7 s on the kernel's clock; before, about 7.4 s.
+- The startup line has `splash`. Esc during startup shows the messages.
+- GRUB's two "Loading" lines are removed by editing `/etc/grub.d/10_linux` (a copy is kept beside it). A Debian update of GRUB may put them back or ask which file to keep.
+- The `litekernx` service tells Plymouth to let go of the display, keeping its picture, and ends it once the shell has started. Then LiteKern X's own short splash (black, with a progress bar) shows before the desktop.
+- How to undo it is in the script's header. The older kernel's startup files weren't rebuilt.
+
+Tested in the VM: three restarts. The first found that the dots were missing, because the copy to the VM had damaged `dot.png` (a local copying script, not the repo). With it fixed, the logo and moving ring showed on a real boot, the service started once, Plymouth ended, and no unit failed. Startup took 9.5, 6.6 and 20.4 s; earlier boots took 5 to 17 s, and the slow last one wasn't explained. A short black screen remains before the logo. Not checked: the handover frame by frame, Esc, shutting down, a failed start of the shell with the boot screen installed, a disk password, and real hardware (the Eee PC has a different graphics driver). `tests/linux/test-linux.sh` wasn't run again: no program code changed.
+
 ## Progress
 
 - [x] 1. Debian in a VM (problems 3 to 7 still open)
