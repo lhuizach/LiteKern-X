@@ -122,6 +122,7 @@ void wm_theme_changed(void);
 /* State. */
 enum wm_state { WM_NORMAL, WM_MAXIMISED, WM_MINIMISED };
 struct gfx_rect wm_rect(const struct wm_window *w);         /* the window on screen */
+struct gfx_rect wm_content_rect(const struct wm_window *w); /* its content, on screen */
 struct gfx_rect wm_normal_rect(const struct wm_window *w);  /* where it goes when restored */
 int wm_is_maximised(const struct wm_window *w);
 int wm_is_minimised(const struct wm_window *w);

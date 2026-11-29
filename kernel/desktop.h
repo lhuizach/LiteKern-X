@@ -25,6 +25,7 @@
 #define LKX_DESKTOP_H
 
 #include <stdint.h>
+#include "kernel/gfx.h"
 #include "kernel/input.h"
 
 struct app;
@@ -76,5 +77,23 @@ void desktop_app_ended(const struct app *a, struct wm_window *w);
 /* One window of a running app closed (a Linux app can have several). If it
  * was the one the dock opens and brings back, `next` takes that place. */
 void desktop_window_gone(struct wm_window *w, struct wm_window *next);
+
+#ifdef LKX_WAYLAND
+/* Linux apps' menus and tooltips (platform/wayland/): pictures above
+ * everything but the pointer, never over the lock screen. */
+#define SHELL_POPUPS 8
+struct shell_popup {
+    struct gfx_rect r;              /* on the screen */
+    const uint32_t *argb;           /* r.w x r.h, alpha not multiplied in */
+};
+/* The ones there are now, bottom first. The pictures must stay until the next
+ * call. */
+void shell_popups_set(const struct shell_popup *list, int n);
+
+/* `input` gets each pointer packet (notches: the wheel) before the shell and
+ * the windows do; 1 means it took it. Not while a window is being dragged or
+ * pressed. */
+void shell_popup_input(int (*input)(int x, int y, uint8_t buttons, int notches));
+#endif
 
 #endif

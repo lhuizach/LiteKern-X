@@ -276,7 +276,7 @@ How it works (`platform/wayland/wayland.c`):
 - A window belonging to another (a dialog) opens over it, stays in front of it, and they minimise and come back together.
 - GTK 3 leaves its own frame off, so LiteKern X's is the only one.
 - A window can't be made smaller than the app allows. An app can ask to be maximised or minimised, except while the screen is locked.
-- The app chooses the pointer's shape while it's over its window, and can hide it. Up to 64x64. Over everything else it's LiteKern X's arrow.
+- The app chose the pointer's shape over its window and could hide it. **Removed on 29 Nov 2026 at the owner's wish:** the pointer is always LiteKern X's arrow, and apps' pointer requests are ignored.
 - **Close now asks and waits.** Before, an app still open 2 s after Close was stopped, which would have lost work while it asked whether to save. Now only an app that stops answering is stopped, after about 10 s.
 - An app's `wayland` file can add options after the program. The terminal uses it to keep the title "Terminal".
 
@@ -303,6 +303,23 @@ Limits:
 - Only `foot` and `mousepad` have been tried. Whether `mousepad` keeps its settings is unchecked.
 - The screen saver with a dialog open wasn't tried.
 
+### Part 3: menus (29 Nov 2026)
+
+Menus, submenus, right-click menus and other popups show.
+
+How it works:
+
+- The shell draws them above windows, the dock and the top bar, never over the lock screen (`kernel/desktop.c`, only in the Wayland build). They can reach past their window; wlroots flips, slides or shrinks them to stay on the screen.
+- While a menu is open the mouse goes to it, or to its window (to move along a menu bar). A click anywhere else only closes it. Tooltips take nothing.
+- They close when the screen locks or the screen saver starts, when their window moves, resizes, minimises or loses focus, and when their app ends. At most 8 at once.
+
+Tested on Debian in a hidden copy at 1024x600, with `mousepad`: the File and Edit menus, a submenu, moving along the menu bar, closing by clicking outside, typing afterwards, right-click menus (one opening upwards near the bottom), Select All, locking with a menu open, Quit with unsaved work asking to save, 20 rounds of opening and closing, and the editor killed with a menu open.
+
+Limits:
+
+- Not tried: tooltips, the screen saver with a menu open, moving through a menu with the arrow keys, scrolling a long menu, dragging from a menu title to an item in one press, and the shell's memory over many rounds.
+- Only `mousepad`'s menus have been tried. There's still no automatic test of the Wayland build.
+
 ## Starting at boot (added by the owner, 29 Nov 2026)
 
 `linux/debian/autostart/install.sh DISK.img` makes Debian start straight into LiteKern X: no GRUB menu, no Debian login. LiteKern X's own login stays for users with a password.
@@ -320,6 +337,6 @@ On a screen bigger than the 1024x600 wallpapers, the Linux builds now enlarge th
 
 - [x] 1. Debian in a VM (problems 3 to 7 still open)
 - [x] 2. One Linux app in a window (limits above)
-- [ ] 3. Normal use of Linux apps (parts 1 and 2 of 7 done)
+- [ ] 3. Normal use of Linux apps (parts 1 to 3 of 7 done)
 - [ ] 4. The Eee PC
 - [ ] 5. Other PCs and an installer

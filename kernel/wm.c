@@ -542,6 +542,11 @@ struct gfx_rect wm_rect(const struct wm_window *w)
     return w->r;
 }
 
+struct gfx_rect wm_content_rect(const struct wm_window *w)
+{
+    return content_rect(w, w->r);
+}
+
 struct gfx_rect wm_normal_rect(const struct wm_window *w)
 {
     return w->maximised ? w->normal : w->r;

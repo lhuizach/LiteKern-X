@@ -13,14 +13,13 @@
  *
  * Each app has a connection of its own (a socket pair, WAYLAND_SOCKET): no
  * socket is left for other programs to join, and an app's surfaces go to
- * its windows and no others. Not yet: popups and menus, subsurfaces, copy
- * and paste.
+ * its windows and no others. Menus and other popups are drawn by the shell
+ * above everything (kernel/desktop.h). Not yet: subsurfaces, copy and paste.
  *
  * wlroots' callbacks only note what happened. Windows are opened and closed
  * in the app's turn (closing one is animated, which mustn't happen inside
  * a callback). */
 #include "platform/wayland/wayland.h"
-#include "kernel/cursor.h"
 #include "kernel/desktop.h"
 #include "kernel/keymap.h"
 #include "kernel/lockscreen.h"
@@ -104,6 +103,26 @@ struct wlapp {
 
 static struct wlapp apps[APPS];
 
+/* A menu, tooltip or other popup. They're kept in the order made, so a menu's
+ * submenu comes after it. One an app has asked a "grab" for (a menu, not a
+ * tooltip) takes the mouse while it's open. */
+struct pop {
+    struct wlapp *app;
+    struct wlr_xdg_surface *xdg;
+    struct wm_window *root;             /* the window it hangs from */
+    struct gfx_rect root_at;            /* where that window was: moved, they close */
+    struct gfx_rect body;               /* on screen: the menu, without its shadow */
+    struct gfx_rect all;                /* on screen: the whole picture */
+    uint32_t *px;
+    size_t room;                        /* pixels px has room for */
+    int mapped, shown;
+    struct wl_listener commit, map, unmap, destroy;
+};
+static struct pop *pops[SHELL_POPUPS];
+static int npops;
+static uint8_t seat_buttons;            /* MOUSE_* the seat has been told are held */
+static int swallow;                     /* a click that closed a menu: until it's let go */
+
 static struct wl_display *display;
 static struct wlr_renderer *renderer;
 static struct wlr_seat *seat;
@@ -111,12 +130,8 @@ static struct wlr_keyboard keyboard;
 static struct wlr_input_device keyboard_device;
 static struct wl_event_source *frame_timer;
 static int frame_armed;
-static struct wl_listener new_surface, new_decoration, set_cursor;
+static struct wl_listener new_surface, new_decoration;
 
-/* The pointer an app has asked for, while it's over that app. */
-static struct wlr_surface *pointer_surface;
-static int pointer_hot_x, pointer_hot_y, pointer_custom;
-static struct wl_listener pointer_commit, pointer_destroy;
 
 static uint32_t now_ms(void)
 {
@@ -174,8 +189,8 @@ static int frame_due(void *data)
         for (int k = 0; apps[i].used && k < TOPS; k++)
             if (apps[i].tops[k].used && apps[i].tops[k].xdg)
                 wlr_surface_send_frame_done(apps[i].tops[k].xdg->surface, &t);
-    if (pointer_surface)
-        wlr_surface_send_frame_done(pointer_surface, &t);
+    for (int i = 0; i < npops; i++)
+        wlr_surface_send_frame_done(pops[i]->xdg->surface, &t);
     return 0;
 }
 
@@ -229,97 +244,22 @@ static void show(struct top *t)
     wlr_buffer_end_data_ptr_access(source);
 }
 
-/* --- the pointer an app asks for -------------------------------------------------------------- */
-
-static void pointer_picture(void)
+/* A picture's pixels as LiteKern X blends them. Wayland's colours come
+ * multiplied by their alpha; ours don't. */
+static void unmultiply(uint32_t *to, const uint32_t *from, int n, uint32_t format)
 {
-    static uint32_t px[SCREEN_OVERLAY_MAX * SCREEN_OVERLAY_MAX];
-    /* No surface, or one with no picture (GTK hides the pointer so while
-     * you type): an empty one. */
-    if (!pointer_surface || !pointer_surface->buffer) {
-        px[0] = 0;
-        cursor_set_image(px, 1, 1, 0, 0);
-        pointer_custom = 1;
-        return;
-    }
-    struct wlr_buffer *source = pointer_surface->buffer ? pointer_surface->buffer->source : 0;
-    void *data;
-    uint32_t format;
-    size_t stride;
-    if (!source || !wlr_buffer_begin_data_ptr_access(source, WLR_BUFFER_DATA_PTR_ACCESS_READ,
-                                                     &data, &format, &stride))
-        return;                         /* no picture yet: the one there stays */
-    int w = source->width, h = source->height;
-    if ((format == DRM_FORMAT_ARGB8888 || format == DRM_FORMAT_XRGB8888) && w > 0 && h > 0 &&
-        w <= SCREEN_OVERLAY_MAX && h <= SCREEN_OVERLAY_MAX) {
-        for (int y = 0; y < h; y++) {
-            const uint32_t *from = (const uint32_t *)((const uint8_t *)data + (size_t)y * stride);
-            for (int x = 0; x < w; x++) {
-                /* Wayland's colours come multiplied by their alpha; ours don't. */
-                uint32_t p = from[x], a = format == DRM_FORMAT_XRGB8888 ? 255 : p >> 24, out = a << 24;
-                for (int shift = 0; a && shift <= 16; shift += 8) {
-                    uint32_t v = (p >> shift & 0xff) * 255 / a;
-                    out |= (v > 255 ? 255 : v) << shift;
-                }
-                px[y * w + x] = out;
+    for (int x = 0; x < n; x++) {
+        uint32_t p = from[x], a = format == DRM_FORMAT_XRGB8888 ? 255 : p >> 24, out = a << 24;
+        if (a == 255) {
+            out |= p & 0xffffff;
+        } else {
+            for (int shift = 0; a && shift <= 16; shift += 8) {
+                uint32_t v = (p >> shift & 0xff) * 255 / a;
+                out |= (v > 255 ? 255 : v) << shift;
             }
         }
-        cursor_set_image(px, w, h, pointer_hot_x, pointer_hot_y);
-        pointer_custom = 1;
+        to[x] = out;
     }
-    wlr_buffer_end_data_ptr_access(source);
-}
-
-static void unwatch_pointer(void)
-{
-    if (!pointer_surface)
-        return;
-    wl_list_remove(&pointer_commit.link);
-    wl_list_remove(&pointer_destroy.link);
-    pointer_surface = 0;
-}
-
-/* The pointer left the app (or it may not choose now): LiteKern X's arrow. */
-static void arrow_again(void)
-{
-    unwatch_pointer();
-    if (pointer_custom)
-        cursor_set_image(0, 0, 0, 0, 0);
-    pointer_custom = 0;
-}
-
-static void on_pointer_commit(struct wl_listener *l, void *data)
-{
-    (void)l, (void)data;
-    pointer_hot_x -= pointer_surface->current.dx;
-    pointer_hot_y -= pointer_surface->current.dy;
-    pointer_picture();
-    arm_frame();                        /* an animated one draws its next */
-}
-
-static void on_pointer_destroy(struct wl_listener *l, void *data)
-{
-    (void)l, (void)data;
-    unwatch_pointer();
-}
-
-static void on_set_cursor(struct wl_listener *l, void *data)
-{
-    (void)l;
-    struct wlr_seat_pointer_request_set_cursor_event *e = data;
-    if (blocked() || e->seat_client != seat->pointer_state.focused_client)
-        return;                         /* only the app under the pointer */
-    unwatch_pointer();
-    pointer_hot_x = e->hotspot_x;
-    pointer_hot_y = e->hotspot_y;
-    if (e->surface) {
-        pointer_surface = e->surface;
-        pointer_commit.notify = on_pointer_commit;
-        wl_signal_add(&e->surface->events.commit, &pointer_commit);
-        pointer_destroy.notify = on_pointer_destroy;
-        wl_signal_add(&e->surface->events.destroy, &pointer_destroy);
-    }
-    pointer_picture();
 }
 
 /* --- the app's windows --------------------------------------------------------------------------- */
@@ -347,7 +287,6 @@ static void leave_pointer(struct top *t)
     if (t->xdg && seat->pointer_state.focused_surface == t->xdg->surface) {
         wlr_seat_pointer_notify_clear_focus(seat);
         wlr_seat_pointer_notify_frame(seat);
-        arrow_again();
     }
     t->buttons = 0;
 }
@@ -451,12 +390,289 @@ static struct top *top_of(struct wlapp *a, const struct wlr_xdg_surface *x)
     return 0;
 }
 
+/* --- menus and other popups -------------------------------------------------------------------------- */
+
+/* The ones with a picture to the shell, bottom first. */
+static void publish(void)
+{
+    struct shell_popup list[SHELL_POPUPS];
+    int n = 0;
+    for (int i = 0; i < npops; i++)
+        if (pops[i]->mapped && pops[i]->shown)
+            list[n++] = (struct shell_popup){ pops[i]->all, pops[i]->px };
+    shell_popups_set(list, n);
+    wm_present();
+}
+
+static struct pop *pop_of(const struct wlr_surface *s)
+{
+    for (int i = 0; s && i < npops; i++)
+        if (pops[i]->xdg->surface == s)
+            return pops[i];
+    return 0;
+}
+
+/* Where a surface's window geometry starts on the screen. */
+static int origin(struct wlapp *a, const struct wlr_surface *s, int *x, int *y, struct wm_window **root)
+{
+    struct pop *p = pop_of(s);
+    if (p) {
+        *x = p->body.x;
+        *y = p->body.y;
+        *root = p->root;
+        return 1;
+    }
+    for (int i = 0; i < TOPS; i++) {
+        struct top *t = &a->tops[i];
+        if (t->used && t->xdg && t->win && t->xdg->surface == s) {
+            struct gfx_rect c = wm_content_rect(t->win);
+            *x = c.x;
+            *y = c.y;
+            *root = t->win;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Where it goes, and its picture. */
+static void pop_show(struct pop *p)
+{
+    struct wlr_surface *s = p->xdg->surface;
+    struct wlr_buffer *source = s->buffer ? s->buffer->source : 0;
+    void *data;
+    uint32_t format;
+    size_t stride;
+    int px, py;
+    struct wm_window *root;
+    if (!origin(p->app, p->xdg->popup->parent, &px, &py, &root) || !source ||
+        !wlr_buffer_begin_data_ptr_access(source, WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &format, &stride))
+        return;
+    struct wlr_box g;
+    wlr_xdg_surface_get_geometry(p->xdg, &g);
+    p->body = (struct gfx_rect){ px + p->xdg->popup->geometry.x, py + p->xdg->popup->geometry.y,
+                                 g.width, g.height };
+    struct gfx_rect area = wm_area();
+    /* No bigger than the screen, whatever the app made. */
+    int w = source->width < area.x + area.w ? source->width : area.x + area.w;
+    int h = source->height < area.y + area.h ? source->height : area.y + area.h;
+    if ((format == DRM_FORMAT_ARGB8888 || format == DRM_FORMAT_XRGB8888) && w > 0 && h > 0) {
+        if ((size_t)w * h > p->room) {
+            /* The shell must let go of the old picture before it's freed. */
+            p->shown = 0;
+            publish();
+            free(p->px);
+            p->px = malloc((size_t)w * h * 4);
+            p->room = p->px ? (size_t)w * h : 0;
+        }
+        if (p->px) {
+            for (int y = 0; y < h; y++)
+                unmultiply(p->px + (size_t)y * w, (const uint32_t *)((const uint8_t *)data + (size_t)y * stride),
+                           w, format);
+            p->all = (struct gfx_rect){ p->body.x - g.x, p->body.y - g.y, w, h };
+            if (!p->shown)
+                kprintf("wayland: a popup, %dx%d at %d,%d\n", p->body.w, p->body.h, p->body.x, p->body.y);
+            p->shown = 1;
+        }
+    }
+    wlr_buffer_end_data_ptr_access(source);
+    publish();
+}
+
+static void on_pop_commit(struct wl_listener *l, void *data)
+{
+    (void)data;
+    struct pop *p = wl_container_of(l, p, commit);
+    if (p->mapped)
+        pop_show(p);
+    arm_frame();
+}
+
+static void on_pop_map(struct wl_listener *l, void *data)
+{
+    (void)data;
+    struct pop *p = wl_container_of(l, p, map);
+    p->mapped = 1;
+    pop_show(p);
+    arm_frame();
+}
+
+static void on_pop_unmap(struct wl_listener *l, void *data)
+{
+    (void)data;
+    struct pop *p = wl_container_of(l, p, unmap);
+    p->mapped = p->shown = 0;
+    publish();
+}
+
+static void pop_forget(struct pop *p)
+{
+    struct wl_listener *all[] = { &p->commit, &p->map, &p->unmap, &p->destroy };
+    for (unsigned i = 0; i < sizeof(all) / sizeof(all[0]); i++)
+        wl_list_remove(&all[i]->link);
+    int at = 0;
+    while (at < npops && pops[at] != p)
+        at++;
+    if (at < npops) {
+        memmove(&pops[at], &pops[at + 1], (size_t)(npops - at - 1) * sizeof(pops[0]));
+        npops--;
+    }
+    publish();                          /* before its picture goes */
+    free(p->px);
+    free(p);
+}
+
+static void on_pop_destroy(struct wl_listener *l, void *data)
+{
+    (void)data;
+    struct pop *p = wl_container_of(l, p, destroy);
+    pop_forget(p);
+}
+
+static void new_popup(struct wlapp *a, struct wlr_xdg_surface *x)
+{
+    int px, py;
+    struct wm_window *root;
+    struct pop *p = npops < SHELL_POPUPS && x->popup->parent && origin(a, x->popup->parent, &px, &py, &root)
+                        ? calloc(1, sizeof(*p)) : 0;
+    if (!p) {
+        kprintf("wayland: a popup that can't be shown\n");
+        wlr_xdg_popup_destroy(x);
+        return;
+    }
+    p->app = a;
+    p->xdg = x;
+    p->root = root;
+    p->root_at = wm_content_rect(root);
+    p->commit.notify = on_pop_commit;
+    wl_signal_add(&x->surface->events.commit, &p->commit);
+    p->map.notify = on_pop_map;
+    wl_signal_add(&x->events.map, &p->map);
+    p->unmap.notify = on_pop_unmap;
+    wl_signal_add(&x->events.unmap, &p->unmap);
+    p->destroy.notify = on_pop_destroy;
+    wl_signal_add(&x->events.destroy, &p->destroy);
+    pops[npops++] = p;
+    /* Keep it on the screen: wlroots flips, slides or shrinks it, as the app
+     * allows. The box is as its window sees the screen. */
+    struct gfx_rect c = wm_content_rect(root), area = wm_area();
+    struct wlr_box screen = { area.x - c.x, area.y - c.y, area.w, area.h };
+    wlr_xdg_popup_unconstrain_from_box(x->popup, &screen);
+}
+
+/* Close `a`'s popups (NULL: everyone's), the newest first, as the protocol
+ * wants. */
+static void close_popups(const struct wlapp *a)
+{
+    for (;;) {
+        int i = npops - 1;
+        while (i >= 0 && a && pops[i]->app != a)
+            i--;
+        if (i < 0)
+            return;
+        struct pop *p = pops[i];
+        struct wlr_xdg_surface *x = p->xdg;
+        pop_forget(p);                  /* first: we're done with it, whatever the app does */
+        wlr_xdg_popup_destroy(x);
+    }
+}
+
+/* The newest menu that has the mouse. */
+static struct pop *menu(void)
+{
+    for (int i = npops - 1; i >= 0; i--)
+        if (pops[i]->mapped && pops[i]->xdg->popup->seat)
+            return pops[i];
+    return 0;
+}
+
+static void send_buttons(uint8_t now)
+{
+    static const struct { uint8_t bit; uint32_t code; } b[] = {
+        { MOUSE_LEFT, EV_BTN_LEFT }, { MOUSE_RIGHT, EV_BTN_RIGHT }, { MOUSE_MIDDLE, EV_BTN_MIDDLE } };
+    for (int i = 0; i < 3; i++)
+        if ((now ^ seat_buttons) & b[i].bit)
+            wlr_seat_pointer_notify_button(seat, now_ms(), b[i].code,
+                                           now & b[i].bit ? WLR_BUTTON_PRESSED : WLR_BUTTON_RELEASED);
+    seat_buttons = now;
+}
+
+static int within(struct gfx_rect r, int x, int y)
+{
+    return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
+}
+
+/* The mouse while a menu is open (kernel/desktop.h): to the menu under it, or
+ * to the window it hangs from (to move along a menu bar). Anywhere else, a
+ * click closes the menus and does nothing more. */
+static int popup_pointer(int x, int y, uint8_t buttons, int notches)
+{
+    if (swallow) {
+        swallow = buttons != 0;
+        return 1;
+    }
+    struct pop *m = blocked() ? 0 : menu();
+    if (!m)
+        return 0;
+    struct wlr_surface *to = 0;
+    double sx = 0, sy = 0;
+    for (int i = npops - 1; i >= 0 && !to; i--)
+        if (pops[i]->app == m->app && pops[i]->shown && within(pops[i]->body, x, y)) {
+            to = pops[i]->xdg->surface;
+            sx = x - pops[i]->all.x;
+            sy = y - pops[i]->all.y;
+        }
+    if (!to && within(wm_content_rect(m->root), x, y))
+        for (int i = 0; i < TOPS && !to; i++) {
+            struct top *t = &m->app->tops[i];
+            if (t->used && t->xdg && t->win == m->root) {
+                struct wlr_box g;
+                wlr_xdg_surface_get_geometry(t->xdg, &g);
+                struct gfx_rect c = wm_content_rect(t->win);
+                to = t->xdg->surface;
+                sx = x - c.x + g.x;
+                sy = y - c.y + g.y;
+            }
+        }
+    if (!to) {
+        if (buttons & ~seat_buttons) {          /* a new press */
+            close_popups(m->app);
+            wlr_seat_pointer_notify_clear_focus(seat);
+            seat_buttons = 0;
+            swallow = 1;
+        } else {
+            send_buttons(buttons);              /* a release, still the app's */
+            if (!buttons && seat->pointer_state.focused_surface) {
+                wlr_seat_pointer_notify_clear_focus(seat);
+            }
+        }
+    } else {
+        if (seat->pointer_state.focused_surface != to) {
+            wlr_seat_pointer_notify_enter(seat, to, sx, sy);
+        }
+        wlr_seat_pointer_notify_motion(seat, now_ms(), sx, sy);
+        send_buttons(buttons);
+        if (notches)
+            wlr_seat_pointer_notify_axis(seat, now_ms(), WLR_AXIS_ORIENTATION_VERTICAL, 15.0 * notches,
+                                         notches, WLR_AXIS_SOURCE_WHEEL);
+    }
+    wlr_seat_pointer_notify_frame(seat);
+    wl_display_flush_clients(display);
+    return 1;
+}
+
 static void on_new_surface(struct wl_listener *l, void *data)
 {
     (void)l;
     struct wlr_xdg_surface *x = data;
+    if (x->role == WLR_XDG_SURFACE_ROLE_POPUP) {
+        struct wlapp *owner = app_of(wl_resource_get_client(x->resource));
+        if (owner)
+            new_popup(owner, x);
+        return;
+    }
     if (x->role != WLR_XDG_SURFACE_ROLE_TOPLEVEL)
-        return;                                 /* popups and menus: not yet */
+        return;
     struct wlapp *a = app_of(wl_resource_get_client(x->resource));
     if (!a)
         return;
@@ -825,16 +1041,10 @@ static void pointer_event(struct top *t, const struct wm_event *ev)
     wlr_xdg_surface_get_geometry(t->xdg, &g);
     double x = ev->x + g.x, y = ev->y + g.y;
     if (seat->pointer_state.focused_surface != t->xdg->surface) {
-        arrow_again();                  /* until this window says otherwise */
         wlr_seat_pointer_notify_enter(seat, t->xdg->surface, x, y);
     }
     wlr_seat_pointer_notify_motion(seat, now_ms(), x, y);
-    static const struct { uint8_t bit; uint32_t code; } b[] = {
-        { MOUSE_LEFT, EV_BTN_LEFT }, { MOUSE_RIGHT, EV_BTN_RIGHT }, { MOUSE_MIDDLE, EV_BTN_MIDDLE } };
-    for (int i = 0; i < 3; i++)
-        if ((ev->buttons ^ t->buttons) & b[i].bit)
-            wlr_seat_pointer_notify_button(seat, now_ms(), b[i].code,
-                                           ev->buttons & b[i].bit ? WLR_BUTTON_PRESSED : WLR_BUTTON_RELEASED);
+    send_buttons(ev->buttons);
     t->buttons = ev->buttons;
     wlr_seat_pointer_notify_frame(seat);
     if (outside && !ev->buttons)
@@ -890,8 +1100,29 @@ int wlapp_turn(struct wlapp *a)
     sync_windows(a);
     keep_families(a);
     int locked = blocked();
-    if (locked)
-        arrow_again();
+    if (locked) {
+        close_popups(0);
+        seat_buttons = 0;
+        swallow = 0;
+    }
+    /* Popups close when their window moves, or is no longer the one in use. */
+    for (int i = 0; i < npops; i++) {
+        struct pop *p = pops[i];
+        if (p->app != a)
+            continue;
+        int there = 0;
+        for (int k = 0; k < TOPS && !there; k++)
+            there = a->tops[k].used && a->tops[k].xdg && a->tops[k].mapped && a->tops[k].win == p->root;
+        if (there) {
+            struct gfx_rect c = wm_content_rect(p->root);
+            there = wm_focused() == p->root && !wm_is_minimised(p->root) && c.x == p->root_at.x &&
+                    c.y == p->root_at.y && c.w == p->root_at.w && c.h == p->root_at.h;
+        }
+        if (!there) {
+            close_popups(a);
+            break;
+        }
+    }
     /* Away from the one that has it first, then to the one that gets it. */
     for (int pass = 0; pass < 2; pass++)
         for (int i = 0; i < TOPS; i++) {
@@ -903,6 +1134,9 @@ int wlapp_turn(struct wlapp *a)
                 leave_pointer(t);
             if (focused == pass)
                 set_active(t, focused);
+            /* A menu took the keyboard and has closed: back to its window. */
+            if (pass && t->active && !seat->keyboard_state.focused_surface)
+                wlr_seat_keyboard_notify_enter(seat, t->xdg->surface, 0, 0, &keyboard.modifiers);
         }
     window_events(a, a->win);
     for (int i = 0; i < TOPS; i++) {
@@ -978,8 +1212,7 @@ static int start_compositor(void)
     wl_signal_add(&shell->events.new_surface, &new_surface);
     new_decoration.notify = on_new_decoration;
     wl_signal_add(&decorations->events.new_toplevel_decoration, &new_decoration);
-    set_cursor.notify = on_set_cursor;
-    wl_signal_add(&seat->events.request_set_cursor, &set_cursor);
+    shell_popup_input(popup_pointer);
 
     wlr_keyboard_init(&keyboard, &keyboard_impl);
     wlr_input_device_init(&keyboard_device, WLR_INPUT_DEVICE_KEYBOARD, &device_impl, "LiteKern X", 0, 0);
@@ -1097,6 +1330,7 @@ struct wlapp *wlapp_start(struct wm_window *w, const char *command, const struct
 
 void wlapp_free(struct wlapp *a)
 {
+    close_popups(a);
     for (int i = 0; i < TOPS; i++)
         if (a->tops[i].used) {
             set_active(&a->tops[i], 0);

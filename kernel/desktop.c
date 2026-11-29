@@ -150,6 +150,28 @@ static void draw_dock(void);
 static void draw_topbar(void);
 static void draw_menu(void);
 
+#ifdef LKX_WAYLAND
+static struct shell_popup popups[SHELL_POPUPS];
+static int npopups;
+static int (*popup_input)(int x, int y, uint8_t buttons, int notches);
+
+void shell_popups_set(const struct shell_popup *list, int n)
+{
+    for (int i = 0; i < npopups; i++)
+        shell_damage(popups[i].r);
+    npopups = n < SHELL_POPUPS ? n : SHELL_POPUPS;
+    for (int i = 0; i < npopups; i++) {
+        popups[i] = list[i];
+        shell_damage(popups[i].r);
+    }
+}
+
+void shell_popup_input(int (*input)(int x, int y, uint8_t buttons, int notches))
+{
+    popup_input = input;
+}
+#endif
+
 /* Everything in r, bottom to top. */
 static void compose(struct gfx_rect r)
 {
@@ -167,6 +189,11 @@ static void compose(struct gfx_rect r)
         if (menu_open)
             draw_menu();
     }
+#ifdef LKX_WAYLAND
+    for (int i = 0; i < npopups && !grid_open && !lockscreen_active(); i++)
+        gfx_blit_alpha(VS, VX(popups[i].r.x), VY(popups[i].r.y), popups[i].argb, popups[i].r.w,
+                       popups[i].r.h, popups[i].r.w);
+#endif
     V = outer;
 }
 
@@ -1635,6 +1662,10 @@ static void track_peek(int x, int y)
 
 void desktop_input_scroll(int x, int y, int notches)
 {
+#ifdef LKX_WAYLAND
+    if (popup_input && !menu_open && !grid_open && !wm_grabbed() && popup_input(x, y, last_buttons, notches))
+        return;
+#endif
     if (started && (menu_open || grid_open || hit_at(x, y).kind != H_NONE))
         return;                 /* the shell's own parts don't scroll */
     wm_input_scroll(x, y, notches);
@@ -1650,6 +1681,17 @@ void desktop_input_mouse(int x, int y, uint8_t buttons)
     int down = (buttons & MOUSE_LEFT) && !(last_buttons & MOUSE_LEFT);
     int up = !(buttons & MOUSE_LEFT) && (last_buttons & MOUSE_LEFT);
     last_buttons = buttons;
+#ifdef LKX_WAYLAND
+    if (popup_input && !menu_open && !grid_open && !wm_grabbed() && !pressed.kind &&
+        popup_input(x, y, buttons, 0)) {
+        if (hover.kind) {
+            damage_hit(hover);
+            hover = (struct hit){ H_NONE, 0 };
+        }
+        wm_pointer_gone();
+        return;
+    }
+#endif
     track_peek(x, y);
     if (wm_grabbed() && !pressed.kind) {    /* a drag or a press in a window */
         wm_input_mouse(x, y, buttons);
