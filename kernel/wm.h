@@ -111,6 +111,16 @@ uint32_t *wm_buffer(struct wm_window *w, uint32_t *bytes);
 void wm_damage(struct wm_window *w, int x, int y, int width, int height);
 void wm_present(void);
 
+/* The loader: a spinner and `message` over the window's content. NULL or "" ends
+ * it. wm_set_starting() is the shell's, while an app opens: it appears only if
+ * that takes a moment, and goes at wm_content_ready(). */
+void wm_set_busy(struct wm_window *w, const char *message);
+void wm_set_starting(struct wm_window *w, const char *message);
+void wm_content_ready(struct wm_window *w);
+/* How soon the next step is due (ms), 0 with no loader; and taking it. */
+int wm_busy_ms(void);
+void wm_busy_tick(void);
+
 /* Events. */
 int wm_poll_event(struct wm_window *w, struct wm_event *ev);
 int wm_has_event(const struct wm_window *w);

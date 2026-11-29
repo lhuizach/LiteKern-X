@@ -46,7 +46,8 @@ WL_HDR  := $(LBUILD)/wayland/xdg-shell-protocol.h
 # As Debian's libraries are built: their 32-bit time_t, so no _TIME_BITS=64.
 WL_CFLAGS = $(filter-out -D_TIME_BITS=64,$(CFLAGS)) -DWLR_USE_UNSTABLE -Wno-unused-parameter \
             -I$(LBUILD)/wayland $(shell pkg-config --cflags $(WL_PKGS))
-WL_OBJS := $(LBUILD)/wayland/wayland.o
+# Files' PNG decoder too: for installed apps' icons (platform/appicon.c).
+WL_OBJS := $(LBUILD)/wayland/wayland.o $(LBUILD)/wl/image.o
 # The apps it offers: linux/debian/apps/<name>/, each a kerns.json and a
 # "wayland" file naming the program.
 WL_APPS := $(patsubst linux/debian/%,$(LBUILD)/%,$(wildcard linux/debian/apps/*/*))
@@ -123,6 +124,10 @@ $(LBUILD)/wayland/wayland.o: platform/wayland/wayland.c $(WL_HDR) | kernel-build
 $(LBUILD)/apps/%: linux/debian/apps/%
 	@mkdir -p $(dir $@)
 	cp $< $@
+$(LBUILD)/wl/image.o: apps/files/image.c | kernel-build
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
 -include $(WL_OBJS:.o=.d)
 endif
 

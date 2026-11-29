@@ -67,6 +67,7 @@ static int window_present(int x, int y, int w, int h)
     if (!win || user_check(K86_CANVAS, 4, 1))
         return -EINVAL;                     /* no canvas yet */
     /* The app drew straight into the window's pixels: just show them. */
+    wm_content_ready(win);              /* its first picture ends "Starting" */
     wm_damage(win, x, y, w, h);
     wm_present();
     return 0;
@@ -94,6 +95,19 @@ static int window_header(uint32_t req)
         wm_select_button(w, i, h.buttons[i].selected);
     }
     wm_set_title(w, h.title);
+    wm_present();
+    return 0;
+}
+
+static int busy(uint32_t message)
+{
+    struct wm_window *w = lkx_window();
+    char text[64];
+    if (!w)
+        return -EINVAL;
+    if (message && user_string(text, message, sizeof(text)))
+        return -EINVAL;                     /* too long, or unreadable */
+    wm_set_busy(w, message ? text : 0);
     wm_present();
     return 0;
 }
@@ -642,6 +656,7 @@ int sys_app(uint32_t nr, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uin
     case SYS_BRIGHTNESS_SET: return machine_set_brightness((int)a1);
     case SYS_TIMEZONE_SET:   return machine_set_timezone((int)a1);
     case SYS_TOUCHPAD_SET:   return machine_set_touchpad((int)a1);
+    case SYS_BUSY:           return busy(a1);
 #ifdef LKX_WAYLAND
     case SYS_DEB:
         if (user_check(a1, sizeof(struct k86_deb), 1))

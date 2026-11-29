@@ -53,6 +53,9 @@ struct wm_window {
     int qhead, qtail;
     int wants_releases;         /* told of keys going up too */
     const void *owner;
+    char busy[64];              /* the loader's line; "": no loader */
+    int starting;               /* ...until the app's first picture */
+    uint32_t busy_from;
 };
 
 static struct wm_window wins[WM_MAX];
@@ -748,6 +751,95 @@ static void draw_header(struct gfx_view *v, struct wm_window *w, struct gfx_rect
     }
 }
 
+/* --- the loader -------------------------------------------------------------------------
+ * One for the whole system: over a window's content, a spinner and a line
+ * saying what's being waited for. The shell shows it while an app starts, and
+ * any app can (SYS_BUSY). It's drawn here, so it keeps turning while the app
+ * itself is busy. */
+#define BUSY_FRAME_MS  90       /* between the spinner's steps */
+#define BUSY_DELAY_MS  250      /* a start quicker than this shows none */
+
+static void busy_set(struct wm_window *w, const char *message, int starting)
+{
+    int n = 0;
+    for (; message && message[n] && n < (int)sizeof(w->busy) - 1; n++)
+        w->busy[n] = message[n];
+    w->busy[n] = '\0';
+    w->starting = n && starting;
+    w->busy_from = uptime_ms();
+    wm_damage(w, 0, 0, w->content.w, w->content.h);
+}
+
+void wm_set_busy(struct wm_window *w, const char *message)
+{
+    if (w && (w->busy[0] || (message && message[0])))
+        busy_set(w, message, 0);
+}
+
+void wm_set_starting(struct wm_window *w, const char *message)
+{
+    if (w)
+        busy_set(w, message, 1);
+}
+
+void wm_content_ready(struct wm_window *w)
+{
+    if (w && w->starting)
+        busy_set(w, 0, 0);
+}
+
+static int busy_shows(const struct wm_window *w)
+{
+    return w->busy[0] && (!w->starting || uptime_ms() - w->busy_from >= BUSY_DELAY_MS);
+}
+
+int wm_busy_ms(void)
+{
+    for (int i = 0; i < nz; i++)
+        if (z[i]->busy[0] && !z[i]->minimised)
+            return BUSY_FRAME_MS;
+    return 0;
+}
+
+void wm_busy_tick(void)
+{
+    static uint32_t last;
+    uint32_t step = uptime_ms() / BUSY_FRAME_MS;
+    if (step == last || !wm_busy_ms())
+        return;
+    last = step;
+    for (int i = 0; i < nz; i++)
+        if (busy_shows(z[i]) && !z[i]->minimised)
+            wm_damage(z[i], 0, 0, z[i]->content.w, z[i]->content.h);
+    wm_present();
+}
+
+static void draw_busy(struct gfx_surface *dst, int ox, int oy, const struct wm_window *w, struct gfx_rect c,
+                      int ri)
+{
+    const struct theme *t = T();
+    if (!busy_shows(w) || c.w < 80 || c.h < 90)
+        return;
+    if (!w->starting)           /* what's behind stays, dimmed */
+        gfx_darken(dst, c.x - ox, c.y - oy, c.w, c.h - ri, 130);
+    int cw = c.w - 24 < 360 ? c.w - 24 : 360, ch = c.h - 12 < 120 ? c.h - 12 : 120;
+    struct gfx_rect card = { c.x + (c.w - cw) / 2, c.y + (c.h - ch) / 2, cw, ch };
+    uint32_t back = gfx_mix(t->ink, t->window_bg, 24);
+    gfx_fill_round_rect(dst, card.x - ox, card.y - oy, card.w, card.h, 14, back);
+    /* Eight dots in a ring, the brightest going round. */
+    static const int8_t at[8][2] = { { 0, -18 }, { 13, -13 }, { 18, 0 }, { 13, 13 },
+                                     { 0, 18 }, { -13, 13 }, { -18, 0 }, { -13, -13 } };
+    int lead = (int)(uptime_ms() / BUSY_FRAME_MS % 8);
+    int sx = card.x + card.w / 2 - ox, sy = card.y + ch / 2 - 18 - oy;
+    for (int i = 0; i < 8; i++)
+        gfx_fill_circle(dst, sx + at[i][0], sy + at[i][1], 4,
+                        gfx_mix(t->accent_bg, back, (uint32_t)(255 - 28 * ((lead - i) & 7))));
+    int room = card.w - 20, wide = text_width(w->busy, TEXT_BOLD);
+    int shown = wide < room ? wide : room;
+    text_draw_fit(dst, card.x + (card.w - shown) / 2 - ox, card.y + card.h - 34 - oy, w->busy, room,
+                  TEXT_BOLD, t->ink);
+}
+
 void wm_draw_one(struct gfx_surface *dst, int ox, int oy, struct wm_window *w, struct gfx_rect r)
 {
     const struct theme *t = T();
@@ -782,6 +874,8 @@ void wm_draw_one(struct gfx_surface *dst, int ox, int oy, struct wm_window *w, s
     gfx_blit_rounded_bottom(dst, c.x - ox, c.y - oy, &w->content, cw, ch, c.w, c.h, ri);
     if (cw < c.w)       /* never bigger than the buffer, but keep it tidy */
         gfx_fill_rect(dst, c.x + cw - ox, c.y - oy, c.w - cw, c.h, t->window_bg);
+    if (live)
+        draw_busy(dst, ox, oy, w, c, ri);
 }
 
 /* Soft, as libadwaita's: lighter in the light style, and for windows behind. */

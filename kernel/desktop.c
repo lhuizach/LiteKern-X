@@ -1393,6 +1393,14 @@ static void launch(int i, struct gfx_rect from)
         wm_destroy(w);
         dock_layout(0);
     }
+    if (a->lkx && app_win[i] == w) {        /* a program of its own can take a moment */
+        char message[64] = "Starting ";
+        int n = 9;
+        for (int k = 0; a->name[k] && n < (int)sizeof(message) - 4; k++)
+            message[n++] = a->name[k];
+        memcpy(message + n, TEXT_ELLIPSIS, sizeof(TEXT_ELLIPSIS));
+        wm_set_starting(w, message);
+    }
     shell_flush();
 }
 
@@ -1780,6 +1788,8 @@ void desktop_tick(void)
     if (!started)
         return;
     dock_tick();
+    if (!lockscreen_active())
+        wm_busy_tick();             /* loaders keep turning */
     uint32_t ticks;
     if (!rtc || dev_ioctl(rtc, RTC_GET_TICKS, &ticks) < 0 || ticks == last_tick)
         return;

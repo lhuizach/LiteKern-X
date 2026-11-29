@@ -232,6 +232,7 @@ static void show(struct top *t)
             if (n < c->w)
                 memset(to + n, 0, (size_t)(c->w - n) * 4);
         }
+        wm_content_ready(t->win);       /* "Starting" is over */
         wm_damage(t->win, 0, 0, c->w, c->h);
         wm_present();
         if (!t->shown) {

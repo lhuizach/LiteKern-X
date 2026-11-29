@@ -143,6 +143,8 @@ static int sleep_ms(int busy)
 {
     if (busy || (desktop_busy() && !screensaver_active()))
         return 1;
+    if (wm_busy_ms() && !screensaver_active())
+        return wm_busy_ms();                /* the loader's next step */
     uint32_t hz = plat_wake_hz();
     if (hz)
         return (int)(1000 / hz);

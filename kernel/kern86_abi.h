@@ -254,6 +254,9 @@ struct k86_dirent {
 #define SYS_DEB             38  /* ebx: struct k86_deb * in and out: install a .deb from the user's Linux
                                  * files (Debian only; platform/debinstall.h). -ENOSYS elsewhere */
 
+#define SYS_BUSY            39  /* ebx: const char *: show the system's loader over the window, with this
+                                 * line ("Checking..."); NULL or "": take it away */
+
 #define K86_DEB_STATUS  0       /* op: only how things stand */
 #define K86_DEB_OPEN    1       /* look at the file `name` in `path` on disk `vol` */
 #define K86_DEB_INSTALL 2       /* install it; `password` is the user's own, and is wiped */

@@ -356,10 +356,27 @@ Tested on Debian in a hidden copy at 1024x600 with temporary made-up entries: ei
 
 Limits:
 
-- An installed app shows its first letter, not its icon.
+- An installed app showed its first letter, not its icon (since added: "App icons" below).
 - A removed app stays listed until the shell restarts; opening it does nothing.
 - Names are the untranslated ones, plain ASCII, at most 23 characters.
 - Nothing checks that an app can work: ones needing X11 (part 6), a D-Bus session or more of Wayland may not.
+
+## The loader and the Install button (asked by the owner, 29 Nov 2026)
+
+First: the owner downloaded Galculator with `apt-get download galculator` in LiteKern X's terminal, installed it from Files and ran it: it all worked. They also installed Pragha the same way, with 64 more packages (15,882 KB downloaded), per the log: downloading what a package needs works, which part 7's own tests hadn't tried.
+
+- One loader for the whole system, drawn by the shell: a turning ring and a line, over a window's content (`kernel/wm.c`). While an app with a program of its own starts, it appears by itself ("Starting Calculator…") if the first picture takes more than a quarter of a second.
+- An app shows it with one call, `k86_busy("Checking…")`, and takes it away with `k86_busy(0)` (`sdk/kern86.h`). Files uses it for reading, checking and installing a package, and for opening a picture. Shared code, so the standalone version has it too.
+- The ring stops while the shell itself is busy, as while a `.deb` is copied.
+- The package screen has a large Install button in the middle, in place of the small one in the header.
+
+Tested in a hidden copy: the loader while a package was checked and while a made-up slow app started, gone when it appeared; the big button through to an installed test package. Not caught on screen: the loader during an installation or opening a picture. The standalone build's loader hasn't been looked at.
+
+## App icons (asked by the owner, 29 Nov 2026)
+
+Installed apps show their own icon in the app menu and the dock (`platform/appicon.c`). The `.desktop` entry's `Icon=` is looked for as a PNG in the `hicolor` theme (48x48 first, then bigger ones shrunk to 48x48, then 32x32) and in `/usr/share/pixmaps`; a full path must be under `/usr/share` or `/usr/local/share`. The shell reads it with Files' PNG decoder, files up to 1 MB and pictures up to 512x512. Otherwise the app shows its first letter, as before. SVG and XPM icons aren't read, and other icon themes aren't searched.
+
+Tested in a hidden copy: Galculator's and Pragha's own icons, Galculator's in the dock, a 128x128 one shrunk; a broken file, two paths outside those folders and no icon showed letters.
 
 ## Starting at boot (added by the owner, 29 Nov 2026)
 

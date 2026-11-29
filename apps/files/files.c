@@ -36,7 +36,6 @@
 #define LOCK_ID 3
 #define LITEKERN_ID 4
 #define LINUX_ID 5
-#define INSTALL_ID 6
 #define LINUX_DISK "Linux files"       /* the name the Debian build gives it, last of the disks */
 
 struct item {
@@ -76,6 +75,7 @@ static struct wg_dialog dialog;
 static enum action dialog_for;
 static char dialog_text[128];
 static struct k86_deb deb;               /* the package being looked at */
+static struct wg_button b_install;       /* the big one, on that screen */
 
 /* The text viewer (Phase 3 §3). */
 #define VIEW_MAX (64 * 1024)
@@ -414,12 +414,6 @@ static void show_header(void)
             h.nbuttons++;
         }
     }
-    if (viewing == 3 && deb.state == K86_DEB_READY && deb.admin && deb.has_password) {
-        h.buttons[h.nbuttons].side = 1;
-        h.buttons[h.nbuttons].id = INSTALL_ID;
-        append(h.buttons[h.nbuttons].label, "Install", h.buttons[h.nbuttons].label + 16);
-        h.nbuttons++;
-    }
     k86_header(&h);
 }
 
@@ -482,6 +476,11 @@ static void view_wrap(void)
     }
 }
 
+static int can_install(void)
+{
+    return deb.state == K86_DEB_READY && deb.admin && deb.has_password;
+}
+
 static void draw_view(void)
 {
     const struct theme *t = theme_get();
@@ -510,6 +509,9 @@ static void draw_view(void)
         append(info + strlen(info), view_lines == 1 ? ", 1 line" : "", end);
     }
     wg_label_centred(&canvas, canvas.w / 2, 20, info, WG_TEXT_DIM);
+    if (viewing == 3 && can_install()) {
+        wg_button_draw(&canvas, &b_install);
+    }
     show((struct gfx_rect){ 0, 0, canvas.w, canvas.h });
 }
 
@@ -544,7 +546,10 @@ static void open_picture(const struct k86_dirent *e)
     const char *why = 0;
     set_status("Opening the picture" TEXT_ELLIPSIS, 0);
     draw_status();
-    if (picture_open(vol, path, e, &why)) {
+    k86_busy("Opening the picture" TEXT_ELLIPSIS);
+    int bad = picture_open(vol, path, e, &why);
+    k86_busy(0);
+    if (bad) {
         set_status(why, 1);
         draw_status();
         return;
@@ -650,6 +655,21 @@ static void install_text(void)
     }
     view_card = view_rect();
     view_wrap();
+    if (can_install()) {
+        int bw = 260, bh = theme_get()->button_size + 18, lh = text_height(TEXT_BODY) + 2;
+        int below = view_card.y + 12 + view_lines * lh + 18, lowest = view_card.y + view_card.h - bh - 14;
+        int y = below < lowest ? below : lowest;
+        b_install.r = (struct gfx_rect){ view_card.x + (view_card.w - bw) / 2, y, bw, bh };
+        if (below > lowest)             /* long: the text stops above the button */
+            view_card.h -= bh + 22;
+    }
+}
+
+/* The system's loader while there's something to wait for. */
+static void install_busy(void)
+{
+    k86_busy(deb.state == K86_DEB_CHECKING ? "Checking the package" TEXT_ELLIPSIS
+             : deb.state == K86_DEB_INSTALLING ? "Installing. Don't turn it off." : 0);
 }
 
 static void draw_install(void)
@@ -679,8 +699,7 @@ static void open_install(const struct k86_dirent *e)
     append(deb.name, e->name, deb.name + sizeof(deb.name));
     view_name[0] = '\0';
     append(view_name, e->name, view_name + sizeof(view_name));
-    set_status("Reading the package" TEXT_ELLIPSIS, 0);
-    draw_status();
+    k86_busy("Reading the package" TEXT_ELLIPSIS);
     int err = deb_call(K86_DEB_OPEN);
     k86_logf("files: package %s (%d)", e->name, err);
     viewing = 3;
@@ -688,6 +707,7 @@ static void open_install(const struct k86_dirent *e)
     k86_timer_set(500);
     show_header();
     draw_install();
+    install_busy();
 }
 
 /* The timer, while the system is checking or installing. */
@@ -701,6 +721,7 @@ static void install_tick(void)
     if (deb.state == was.state && !strcmp(deb.message, was.message))
         return;
     k86_logf("files: package state %d", deb.state);
+    install_busy();
     view_top = 0;
     show_header();
     draw_install();
@@ -751,6 +772,7 @@ static void install_choice(int choice)
     dialog_for = NONE;
     view_top = 0;
     show_header();
+    install_busy();
     draw_install();
 }
 
@@ -760,6 +782,7 @@ static void leave_install(void)
     dialog_for = NONE;
     k86_timer_set(0);
     deb_call(K86_DEB_CLOSE);                /* an installation under way carries on */
+    k86_busy(0);
 }
 
 /* Open a file: pictures and text up to VIEW_MAX are shown; anything else
@@ -1078,6 +1101,16 @@ static void key(const struct key_event *k)
 
 static void pointer(const struct k86_event *ev)
 {
+    if (viewing == 3 && dialog_for == NONE && can_install()) {    /* the big button */
+        struct wg_pointer over = wg_pointer_make(ev->x, ev->y, ev->buttons, ev->changed, ev->time_ms);
+        if (wg_button_pointer(&b_install, &over)) {
+            ask_password();
+        } else if (b_install.dirty) {
+            wg_button_draw(&canvas, &b_install);
+            show(b_install.r);
+        }
+        return;
+    }
     if (viewing == 3 && dialog_for == INSTALL) {
         struct wg_pointer at = wg_pointer_make(ev->x, ev->y, ev->buttons, ev->changed, ev->time_ms);
         install_choice(wg_dialog_pointer(&dialog, &at));
@@ -1138,6 +1171,7 @@ int main(void)
     b_new_file = (struct wg_button){ .label = "New File", .style = WG_BUTTON_SUGGESTED };
     b_rename = (struct wg_button){ .label = "Rename" };
     b_delete = (struct wg_button){ .label = "Delete", .style = WG_BUTTON_DESTRUCTIVE };
+    b_install = (struct wg_button){ .label = "Install", .style = WG_BUTTON_SUGGESTED };
     list = (struct wg_list){ .selected = -1, .hover = -1, .row = row, .last_click_row = -1 };
     layout();
 
@@ -1172,9 +1206,7 @@ int main(void)
                 draw_dirty();
             break;
         case K86_EVENT_HEADER:
-            if (ev.id == INSTALL_ID && viewing == 3 && dialog_for == NONE)
-                ask_password();
-            else if (ev.id == BACK_ID)
+            if (ev.id == BACK_ID)
                 go_back();
             else if (ev.id == LITEKERN_ID || ev.id == LINUX_ID)
                 switch_side(ev.id == LINUX_ID);

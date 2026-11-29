@@ -5,6 +5,7 @@
 #ifdef LKX_WAYLAND
 
 #include "platform/desktopapps.h"
+#include "platform/appicon.h"
 #include "kernel/apps.h"
 #include "kernel/printk.h"
 
@@ -25,6 +26,7 @@
 static struct {
     char id[96];                    /* the entry's file name */
     char name[NAME_ROOM], lkx[16], command[COMMAND_MAX];
+    struct icon icon;               /* its own, named after lkx; px NULL: none */
 } found[APPS_MAX];
 static int nfound;
 
@@ -173,7 +175,7 @@ static void plain_name(char *out, const char *in)
 }
 
 /* One entry file: 1 if it's an app to list. */
-static int read_entry(const char *file, char *name, char *command)
+static int read_entry(const char *file, char *name, char *command, char *icon, size_t icon_room)
 {
     struct stat st;
     if (stat(file, &st) || !S_ISREG(st.st_mode))
@@ -182,6 +184,7 @@ static int read_entry(const char *file, char *name, char *command)
     if (!f)
         return 0;
     char line[1024], exec[1024] = "", title[256] = "", try_[256] = "";
+    icon[0] = 0;
     int inside = 0, application = 0, no = 0;
     for (int lines = 0; lines < 4000 && fgets(line, sizeof(line), f); lines++) {
         line[strcspn(line, "\r\n")] = 0;
@@ -205,6 +208,8 @@ static int read_entry(const char *file, char *name, char *command)
             snprintf(title, sizeof(title), "%.255s", value);
         else if (!strcmp(line, "Exec"))
             snprintf(exec, sizeof(exec), "%s", value);
+        else if (!strcmp(line, "Icon"))
+            snprintf(icon, icon_room, "%s", value);
         else if (!strcmp(line, "TryExec"))
             snprintf(try_, sizeof(try_), "%.255s", value);
         else if (!strcmp(line, "NoDisplay") || !strcmp(line, "Hidden") || !strcmp(line, "Terminal"))
@@ -227,6 +232,14 @@ static int by_name(const void *a, const void *b)
     return strcasecmp(((const char *const *)a)[1], ((const char *const *)b)[1]);
 }
 
+const struct icon *desktopapps_icon(const char *name)
+{
+    for (int i = 0; i < nfound; i++)
+        if (found[i].icon.px && !strcmp(found[i].lkx, name))
+            return &found[i].icon;
+    return 0;
+}
+
 const char *desktopapps_command(const char *lkx)
 {
     for (int i = 0; i < nfound; i++)
@@ -241,7 +254,7 @@ void desktopapps_scan(void)
     static const char *const folders[] = { "/usr/local/share/applications", "/usr/share/applications" };
     static char seen[IDS_MAX][96];
     int nseen = 0;
-    struct { char *id, *name, *command; } *fresh = 0;
+    struct { char *id, *name, *command, *icon; } *fresh = 0;
     int nfresh = 0;
     read_own();
     fresh = calloc(IDS_MAX, sizeof(*fresh));
@@ -260,14 +273,15 @@ void desktopapps_scan(void)
             int listed = 0;
             for (int i = 0; i < nfound && !listed; i++)
                 listed = !strcmp(found[i].id, e->d_name);
-            char file[600], name[NAME_ROOM], command[COMMAND_MAX];
+            char file[600], name[NAME_ROOM], command[COMMAND_MAX], icon[256];
             snprintf(file, sizeof(file), "%s/%s", folders[k], e->d_name);
-            if (listed || !read_entry(file, name, command))
+            if (listed || !read_entry(file, name, command, icon, sizeof(icon)))
                 continue;
             fresh[nfresh].id = strdup(e->d_name);
             fresh[nfresh].name = strdup(name);
             fresh[nfresh].command = strdup(command);
-            if (fresh[nfresh].id && fresh[nfresh].name && fresh[nfresh].command)
+            fresh[nfresh].icon = strdup(icon);
+            if (fresh[nfresh].id && fresh[nfresh].name && fresh[nfresh].command && fresh[nfresh].icon)
                 nfresh++;
         }
         if (d)
@@ -282,7 +296,12 @@ void desktopapps_scan(void)
             snprintf(found[nfound].name, sizeof(found[0].name), "%s", fresh[i].name);
             snprintf(found[nfound].command, sizeof(found[0].command), "%s", fresh[i].command);
             snprintf(found[nfound].lkx, sizeof(found[0].lkx), "desktop/%d", nfound);
-            struct app a = { .name = found[nfound].name, .icon = "", .lkx = found[nfound].lkx,
+            /* Its own picture, or (none that can be read) its first letter. */
+            struct icon *own_icon = &found[nfound].icon;
+            own_icon->name = found[nfound].lkx;
+            int pictured = appicon_load(fresh[i].icon, own_icon);
+            struct app a = { .name = found[nfound].name, .icon = pictured ? found[nfound].lkx : "",
+                             .lkx = found[nfound].lkx,
                              .width = 760, .height = 480 };
             if (!apps_add(&a)) {
                 nfound++;
@@ -291,7 +310,7 @@ void desktopapps_scan(void)
         } else {
             kdebugf("apps: no room for %s\n", fresh[i].name);
         }
-        free(fresh[i].id), free(fresh[i].name), free(fresh[i].command);
+        free(fresh[i].id), free(fresh[i].name), free(fresh[i].command), free(fresh[i].icon);
     }
     free(fresh);
 }
