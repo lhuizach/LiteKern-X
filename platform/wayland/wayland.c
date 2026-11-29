@@ -15,7 +15,8 @@
  * socket is left for other programs to join, and an app's surfaces go to
  * its windows and no others. Menus and other popups are drawn by the shell
  * above everything (kernel/desktop.h). Apps can copy and paste between
- * themselves. Not yet: subsurfaces, drag and drop.
+ * themselves. X11 apps come through Xwayland (xwindows.inc). Not yet:
+ * subsurfaces, drag and drop.
  *
  * wlroots' callbacks only note what happened. Windows are opened and closed
  * in the app's turn (closing one is animated, which mustn't happen inside
@@ -57,6 +58,7 @@
 #include <wlr/types/wlr_surface.h>
 #include <wlr/types/wlr_xdg_decoration_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
+#include <wlr/xwayland.h>
 #include <wlr/util/edges.h>
 #include <wlr/util/log.h>
 #include <xkbcommon/xkbcommon.h>
@@ -103,6 +105,7 @@ struct wlapp {
     uint32_t held[HELD];                /* evdev codes it believes are held */
     int nheld;
     struct wl_listener client_gone;
+    uint32_t started;                   /* when, for an X window with no other clue */
 };
 
 static struct wlapp apps[APPS];
@@ -130,6 +133,13 @@ static int swallow;                     /* a click that closed a menu: until it'
 static struct wl_display *display;
 static struct wlr_renderer *renderer;
 static struct wlr_seat *seat;
+static struct wlr_compositor *compositor;
+static const char *app_display;         /* DISPLAY for the app being started */
+/* X11 apps' parts (xwindows.inc, included below). */
+static int main_held(struct wlapp *a);
+static int xpopups(struct shell_popup *list, int n);
+static void xframes(const struct timespec *t);
+static int xpopup_pointer(int x, int y, uint8_t buttons, int notches);
 static struct wlr_keyboard keyboard;
 static struct wlr_input_device keyboard_device;
 static struct wl_event_source *frame_timer;
@@ -196,6 +206,7 @@ static int frame_due(void *data)
                 wlr_surface_send_frame_done(apps[i].tops[k].xdg->surface, &t);
     for (int i = 0; i < npops; i++)
         wlr_surface_send_frame_done(pops[i]->xdg->surface, &t);
+    xframes(&t);
     return 0;
 }
 
@@ -436,6 +447,7 @@ static void publish(void)
     for (int i = 0; i < npops; i++)
         if (pops[i]->mapped && pops[i]->shown)
             list[n++] = (struct shell_popup){ pops[i]->all, pops[i]->px };
+    n = xpopups(list, n);               /* X11 menus, on top */
     shell_popups_set(list, n);
     wm_present();
 }
@@ -647,6 +659,8 @@ static int popup_pointer(int x, int y, uint8_t buttons, int notches)
         swallow = buttons != 0;
         return 1;
     }
+    if (xpopup_pointer(x, y, buttons, notches))
+        return 1;
     struct pop *m = blocked() ? 0 : menu();
     if (!m)
         return 0;
@@ -742,7 +756,7 @@ static void on_new_surface(struct wl_listener *l, void *data)
     wl_signal_add(&x->toplevel->events.request_minimize, &t->minimise);
     /* "Tiled" on every side: no shadow or round corners of its own. */
     wlr_xdg_toplevel_set_tiled(x, TILED);
-    if (!holder(a, a->win)) {           /* the main window: exactly its content */
+    if (!main_held(a)) {           /* the main window: exactly its content */
         t->win = a->win;
         t->user_sized = 1;
         struct gfx_surface *c = wm_content(a->win);
@@ -908,7 +922,7 @@ static void sync_windows(struct wlapp *a)
             continue;
         }
         if (!t->win) {
-            if (!holder(a, a->win)) {
+            if (!main_held(a)) {
                 t->win = a->win;
                 struct gfx_surface *c = wm_content(a->win);
                 t->user_sized = 1;
@@ -1065,6 +1079,8 @@ static void send_key(struct wlapp *a, uint32_t code, int pressed)
     wlr_seat_keyboard_notify_modifiers(seat, &keyboard.modifiers);
 }
 
+#include "platform/wayland/xwindows.inc"
+
 static void pointer_event(struct top *t, const struct wm_event *ev)
 {
     struct gfx_surface *c = wm_content(t->win);
@@ -1106,6 +1122,11 @@ static void window_events(struct wlapp *a, struct wm_window *w)
     int locked = blocked();
     struct wm_event ev;
     while (wm_poll_event(w, &ev)) {
+        struct xwin *xw = xholder(a, w);
+        if (xw) {                       /* it shows an X11 window */
+            xevent(a, xw, &ev);
+            continue;
+        }
         struct top *t = holder(a, w);
         if (ev.type == WM_EVENT_CLOSE) {
             close_asked(a, t);
@@ -1135,6 +1156,10 @@ int wlapp_turn(struct wlapp *a)
 {
     sync_windows(a);
     keep_families(a);
+    for (int i = 0; i < XWINS; i++)     /* X windows that couldn't be placed before */
+        if (xwins[i].used && !xwins[i].app && xwins[i].x && xwins[i].mapped)
+            xwins[i].app = xowner(&xwins[i]);
+    xsync(a);
     int locked = blocked();
     if (locked) {
         close_popups(0);
@@ -1174,7 +1199,12 @@ int wlapp_turn(struct wlapp *a)
             if (pass && t->active && !seat->keyboard_state.focused_surface)
                 wlr_seat_keyboard_notify_enter(seat, t->xdg->surface, 0, 0, &keyboard.modifiers);
         }
+    xfocus(a, 0);
+    xfocus(a, 1);
     window_events(a, a->win);
+    for (int i = 0; i < XWINS; i++)
+        if (xwins[i].used && xwins[i].app == a && xwins[i].win && xwins[i].win != a->win)
+            window_events(a, xwins[i].win);
     for (int i = 0; i < TOPS; i++) {
         struct top *t = &a->tops[i];
         if (t->used && t->win && t->win != a->win)
@@ -1233,7 +1263,7 @@ static int start_compositor(void)
         return -1;
     renderer = wlr_pixman_renderer_create();
     if (!renderer || !wlr_renderer_init_wl_shm(renderer, display) ||
-        !wlr_compositor_create(display, renderer) || !wlr_data_device_manager_create(display))
+        !(compositor = wlr_compositor_create(display, renderer)) || !wlr_data_device_manager_create(display))
         goto fail;
     struct wlr_xdg_shell *shell = wlr_xdg_shell_create(display);
     struct wlr_xdg_decoration_manager_v1 *decorations = wlr_xdg_decoration_manager_v1_create(display);
@@ -1321,7 +1351,9 @@ static void run(const char *command, int fd, const struct linuxuser *as)
     setenv("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games", 1);
     setenv("LANG", "C.UTF-8", 1);       /* a terminal needs UTF-8 */
     setenv("XDG_RUNTIME_DIR", as->runtime, 1);
-    setenv("GDK_BACKEND", "wayland", 1);
+    setenv("GDK_BACKEND", "wayland,x11", 1);   /* X11 only if it can't do Wayland */
+    if (app_display)
+        setenv("DISPLAY", app_display, 1);
     setenv("NO_AT_BRIDGE", "1", 1);     /* no accessibility service to look for */
     /* The program and its options (no shell): each word ended by DESKTOPAPPS_END,
      * so that one may hold a space (platform/desktopapps.h), or else split at
@@ -1359,6 +1391,8 @@ struct wlapp *wlapp_start(struct wm_window *w, const char *command, const struct
     }
     a->client_gone.notify = on_client_gone;
     wl_client_add_destroy_listener(a->client, &a->client_gone);
+    a->started = now_ms();
+    app_display = x_display(as);
     a->pid = fork();
     if (!a->pid)
         run(command, sv[1], as);
@@ -1376,6 +1410,7 @@ struct wlapp *wlapp_start(struct wm_window *w, const char *command, const struct
 void wlapp_free(struct wlapp *a)
 {
     close_popups(a);
+    xforget(a);
     for (int i = 0; i < TOPS; i++)
         if (a->tops[i].used) {
             set_active(&a->tops[i], 0);

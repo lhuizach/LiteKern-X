@@ -51,6 +51,8 @@ WL_OBJS := $(LBUILD)/wayland/wayland.o $(LBUILD)/wl/image.o
 # The apps it offers: linux/debian/apps/<name>/, each a kerns.json and a
 # "wayland" file naming the program.
 WL_APPS := $(patsubst linux/debian/%,$(LBUILD)/%,$(wildcard linux/debian/apps/*/*))
+# What wlroots starts in Xwayland's place, so that it never runs as root.
+WL_APPS += $(LBUILD)/lkx-xwayland
 endif
 
 # The kernel code that comes along unchanged.
@@ -124,6 +126,10 @@ $(LBUILD)/wayland/wayland.o: platform/wayland/wayland.c $(WL_HDR) | kernel-build
 $(LBUILD)/apps/%: linux/debian/apps/%
 	@mkdir -p $(dir $@)
 	cp $< $@
+$(LBUILD)/lkx-xwayland: platform/tools/lkx-xwayland.c
+	@mkdir -p $(dir $@)
+	$(CC) -m32 -std=gnu11 -O2 -Wall -Wextra -Werror -o $@ $<
+
 $(LBUILD)/wl/image.o: apps/files/image.c | kernel-build
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<

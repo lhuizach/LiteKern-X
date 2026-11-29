@@ -372,6 +372,26 @@ Tested in a hidden copy: copied in `mousepad`, pasted in `foot`; selected in `fo
 
 Limits: no drag and drop. What was copied is gone when the app it came from closes. LiteKern X's own apps take no part. Not tried: pictures or large amounts, and the lock screen's refusal.
 
+### Part 6: X11 apps (29 Nov 2026)
+
+X11 apps run, through Xwayland 22.1.9. Installed in the VM, with the owner's yes: `xwayland`, `x11-apps` and 7 packages with them (10.3 MB from Debian).
+
+How it works (`platform/wayland/xwindows.inc`, `platform/tools/lkx-xwayland.c`):
+
+- **Xwayland never runs as root.** wlroots would start it as the shell; instead it starts `lkx-xwayland` (`WLR_XWAYLAND`), which closes everything of the shell's it isn't handing over, becomes the user's Linux account and runs Xwayland. Its root parent stays only until the server says it's ready (on a pipe: that account may not signal root). Without the starter there's no X11.
+- It starts when an app first connects. Every Linux app gets `DISPLAY`; GTK still prefers Wayland. Another user's apps get a new one.
+- X windows get LiteKern windows. Each is told it sits where its content shows, so its menus and tooltips open in place, in the popup layer. A window belongs to the app whose session made it, or (no process ID) the app started last with nothing to show.
+- Close asks. Only an app that has drawn nothing for 10 s since being asked is stopped, when asked again.
+
+Tested in a hidden copy: `xeyes`; typing, clicking and Close in `xedit` (it warned of unsaved changes); `mousepad` forced to X11: its menus in place, Quit's Save Changes window, copying into the Wayland terminal; closing and reopening. While running, Xwayland was the user's account's, held no descriptor on the disk image, and screen captures from another account and from root without its key were refused.
+
+Limits:
+
+- The shell, still root, reads what the X server and apps send its window manager (wlroots). As with all Linux apps: stage 4.
+- X apps of one user can see each other's input and windows, as X11 always allows.
+- Not tried: an X11-only app from elsewhere, dialogs placing themselves, resizing and maximising, an X menu left open when clicking another LiteKern window (it may stay until the app closes it), a second user, copying from Wayland to X11, a frozen X app.
+- A window doesn't take the app's own size unless it's an extra window; small apps are stretched to the usual window. `xeyes` leaves a trace of its first, small drawing.
+
 ## The loader and the Install button (asked by the owner, 29 Nov 2026)
 
 First: the owner downloaded Galculator with `apt-get download galculator` in LiteKern X's terminal, installed it from Files and ran it: it all worked. They also installed Pragha the same way, with 64 more packages (15,882 KB downloaded), per the log: downloading what a package needs works, which part 7's own tests hadn't tried.
@@ -406,6 +426,6 @@ On a screen bigger than the 1024x600 wallpapers, the Linux builds now enlarge th
 
 - [x] 1. Debian in a VM (problems 3 to 7 still open)
 - [x] 2. One Linux app in a window (limits above)
-- [ ] 3. Normal use of Linux apps (parts 1 to 5 and 7 of 7 done)
+- [x] 3. Normal use of Linux apps (all 7 parts done; limits above)
 - [ ] 4. The Eee PC
 - [ ] 5. Other PCs and an installer
