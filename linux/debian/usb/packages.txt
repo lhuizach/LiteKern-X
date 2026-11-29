@@ -1,0 +1,17 @@
+# What the USB image's Debian has beyond its required packages, without
+# recommended extras (make-image.sh).
+# Starting up
+systemd-sysv udev dbus libpam-systemd linux-image-686-pae initramfs-tools zstd grub-pc plymouth kmod
+# What the desktop is linked to
+libwlroots10 libwayland-server0 libwayland-client0 libinput10 libevdev2 libxkbcommon0 xkb-data
+libpixman-1-0 libdrm2 libgbm1 libegl1 libgles2 libseat1 libudev1
+libxcb-icccm4 libxcb-composite0 libxcb-render-util0 libxcb-res0
+# Linux apps: X11 ones, the Terminal's terminal, the editor, a font
+xwayland foot mousepad fonts-dejavu-core
+# The network, run by LiteKern X (platform/net.c): addresses (udhcpc), Wi-Fi
+# (wpa_supplicant), and the clock from the internet
+iproute2 ifupdown wpasupplicant busybox udhcpc systemd-timesyncd ca-certificates
+# Wi-Fi firmware that RaLink cards need (not free software)
+firmware-ralink
+# Looking around on the Eee PC
+isc-dhcp-client pciutils usbutils less nano

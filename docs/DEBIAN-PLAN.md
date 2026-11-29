@@ -434,6 +434,32 @@ LiteKern X's logo and its loader's ring of dots replace the startup messages. `l
 
 Tested in the VM: three restarts. The first found that the dots were missing, because the copy to the VM had damaged `dot.png` (a local copying script, not the repo). With it fixed, the logo and moving ring showed on a real boot, the service started once, Plymouth ended, and no unit failed. Startup took 9.5, 6.6 and 20.4 s; earlier boots took 5 to 17 s, and the slow last one wasn't explained. A short black screen remains before the logo. Not checked: the handover frame by frame, Esc, shutting down, a failed start of the shell with the boot screen installed, a disk password, and real hardware (the Eee PC has a different graphics driver). `tests/linux/test-linux.sh` wasn't run again: no program code changed.
 
+## Stage 4: the Eee PC
+
+### Part 1: a USB image (29 Nov 2026)
+
+`linux/debian/usb/make-image.sh OUT.img`, run as root on Debian 12 i386 after a `WAYLAND=1 KEYBOARD=qwerty` build, makes a 2 GB image: Debian 12 with what `usb/packages.txt` lists, a new LiteKern X disk, starting at boot with the boot screen. It needs `debootstrap` and downloads about 170 MB from debian.org, signatures checked. It writes only to the image file. About 1 GB is used and 860 MB is free; a bigger stick's extra room isn't used. It starts through a PC's BIOS, not UEFI.
+
+**It is a test image.** The shell still runs as root. No password is set for anyone, there is no SSH server, and if the shell can't stay running, the screen shows a root command line that signs in by itself. No network is set up. It includes Wi-Fi firmware that isn't free software, for RaLink cards.
+
+Flashing: write `litekernx-debian-usb.img` to a second stick, byte for byte (Rufus in "DD image" mode, or balenaEtcher). That erases the stick. Keep the image outside `build/` if it should survive a `make clean`.
+
+The first build had no area for files and settings, because the Makefile adds it only when building into `build/`. The script now asks for it and stops without it. The image made then was repaired by replacing its starting disk, built with the fixed command, not by running the whole script again.
+
+Tested: the image read-only (startup line, no missing libraries or programs, nothing from the building VM found: its name, SSH keys, passwords); in a temporary VirtualBox VM with 1 GB of RAM and the image as a SATA disk, it reached the desktop in about 30 s with two processors, and about 2 min 20 s with one, where even the kernel's own start was many times slower (not explained); on a copy of the image, with the shell hidden: storage read and write, Files, and the Terminal running as `lkx1`. Not tested: real hardware, starting from a USB stick, saving across a restart, X11 apps, installing a `.deb`, the failed-start console, and the repaired script from start to finish.
+
+### Part 2: on the Eee PC (started 29 Nov 2026)
+
+The owner flashed the image to a second stick with Rufus, and **it booted** on their Eee PC. First finding: the keyboard was QWERTY, copied from the VM's setup; the Eee PC's is French. The layout is now an install choice (`KEYBOARD=azerty` or `qwerty`): AZERTY for the USB image, QWERTY otherwise. The image was changed in place (the service file and these scripts), not built again. Tested hidden on a copy: the Terminal typed `azqw` for the keys that are `qwaz` on a US keyboard. LiteKern X's own screens type plain letters for accented keys, as their fonts are ASCII. The AZERTY image hasn't been tried on the Eee PC yet.
+
+Second finding: no network page in Settings, as the image left the network alone. **On the USB image LiteKern X now runs the network** (`LKX_NETWORK=1`, which, unlike `LKX_TARGET`, changes nothing else), with the code from the Buildroot build (`platform/net.c`): Debian's Wi-Fi service is masked, addresses come from `udhcpc`, and the clock from `systemd-timesyncd`. A Debian installed otherwise, as in the VM, keeps its own network. Three packages (519 kB) were added to the existing image, which again wasn't built from scratch. Wi-Fi passwords are saved as typed on LiteKern X's disk, which only root can read among Linux accounts; the stick isn't encrypted.
+
+Tested: in a temporary VM, a wired address from DHCP, the DNS server set, the clock synced; hidden, with a made-up card, Settings had its Network page. Not tested: Wi-Fi on Debian (scanning, joining, a wrong password, rejoining after a restart), a shell restart with the network up, installing a `.deb` that downloads from the stick.
+
+**On the Eee PC the owner then flashed this image and Wi-Fi connected** (reported by the owner, 29 Nov). Not reported yet: whether it reconnects after a restart, and whether the AZERTY keys are all right.
+
+Still to check on the Eee PC: Wi-Fi after a restart, startup time, screen, touchpad, settings kept across a restart, speed and memory, battery, brightness.
+
 ## Progress
 
 - [x] 1. Debian in a VM (problems 3 to 7 still open)

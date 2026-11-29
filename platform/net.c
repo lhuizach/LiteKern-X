@@ -14,9 +14,12 @@
  * which joins whichever is in range. The passwords are there as typed (WPA3
  * needs them so): the stick is as private as the EeePC.
  *
- * Only on the EeePC (LKX_TARGET, set by lkx-start): on the PC, the PC's
- * network isn't ours to change. The tests' simulated Wi-Fi (mac80211_hwsim)
- * runs an access point on one radio; LKX_NET_SKIP names it. */
+ * Only where the network is LiteKern X's to run: its own EeePC build
+ * (LKX_TARGET, set by lkx-start) and the Debian USB image (LKX_NETWORK,
+ * linux/debian/usb/): elsewhere the PC's network isn't ours to change. On
+ * Debian the clock is left to Debian (systemd-timesyncd). The tests'
+ * simulated Wi-Fi (mac80211_hwsim) runs an access point on one radio;
+ * LKX_NET_SKIP names it. */
 #define _GNU_SOURCE
 #pragma GCC diagnostic ignored "-Wformat-truncation"   /* names are cut to fit, on purpose */
 #include "kernel/net.h"
@@ -402,7 +405,7 @@ static void save_known(void)
 
 void net_init(void)
 {
-    if (!getenv("LKX_TARGET")) {
+    if (!getenv("LKX_TARGET") && !getenv("LKX_NETWORK")) {
         kprintf("net: the PC build leaves the PC's network alone\n");
         return;
     }
@@ -636,7 +639,8 @@ void net_poll(void)
         }
     }
     log_changes();
-    clock_poll(shown.wired == K86_NET_UP || shown.wifi == K86_NET_UP);
+    if (getenv("LKX_TARGET"))
+        clock_poll(shown.wired == K86_NET_UP || shown.wifi == K86_NET_UP);
 }
 
 /* --- kernel/net.h --------------------------------------------------------------------------- */

@@ -4,6 +4,9 @@
 #
 #   sh linux/debian/autostart/install.sh DISK.img
 #
+# The keyboard is US QWERTY; for French AZERTY, put KEYBOARD=azerty before "sh".
+# Run again, it keeps the layout already installed unless KEYBOARD says another.
+#
 # DISK.img becomes LiteKern X's disk (its files, users and settings), copied to
 # /var/lib/lkx-desktop/disk.img. A disk already there is kept, never replaced.
 #
@@ -26,8 +29,12 @@ else
     mv "$dir/disk.img.new" "$dir/disk.img"
 fi
 
-sed "s|@REPO@|$repo|g" "$repo/linux/debian/autostart/litekernx.service" |
-    tr -d '\r' > /etc/systemd/system/litekernx.service
+service=/etc/systemd/system/litekernx.service
+keyboard=${KEYBOARD:-$(sed -n 's/^ExecStart=.*--keyboard \([a-z]*\).*/\1/p' "$service" 2>/dev/null || true)}
+keyboard=${keyboard:-qwerty}
+case $keyboard in azerty|qwerty) ;; *) echo "KEYBOARD is azerty or qwerty" >&2; exit 1 ;; esac
+sed -e "s|@REPO@|$repo|g" -e "s|@KEYBOARD@|$keyboard|g" "$repo/linux/debian/autostart/litekernx.service" |
+    tr -d '\r' > "$service"
 systemctl daemon-reload
 systemctl enable litekernx.service
 systemctl disable getty@tty1.service     # still started if LiteKern X fails

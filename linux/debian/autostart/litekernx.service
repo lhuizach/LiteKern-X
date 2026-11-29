@@ -20,7 +20,7 @@ Environment=LKX_SYSTEMD=1
 # picture there until the desktop draws. ("-": fine without Plymouth.)
 ExecStartPre=-/usr/bin/plymouth deactivate
 ExecStartPost=-/usr/bin/plymouth quit --retain-splash
-ExecStart=@REPO@/build-linux-wayland/lkx-shell --backend drm --disk /var/lib/lkx-desktop/disk.img --keyboard qwerty
+ExecStart=@REPO@/build-linux-wayland/lkx-shell --backend drm --disk /var/lib/lkx-desktop/disk.img --keyboard @KEYBOARD@
 Restart=always
 RestartSec=2
 # Stopping the shell stops only it: an installation it started (apt) carries on.
