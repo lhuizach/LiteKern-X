@@ -14,7 +14,8 @@
  * Each app has a connection of its own (a socket pair, WAYLAND_SOCKET): no
  * socket is left for other programs to join, and an app's surfaces go to
  * its windows and no others. Menus and other popups are drawn by the shell
- * above everything (kernel/desktop.h). Not yet: subsurfaces, copy and paste.
+ * above everything (kernel/desktop.h). Apps can copy and paste between
+ * themselves. Not yet: subsurfaces, drag and drop.
  *
  * wlroots' callbacks only note what happened. Windows are opened and closed
  * in the app's turn (closing one is animated, which mustn't happen inside
@@ -49,6 +50,8 @@
 #include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_data_device.h>
+#include <wlr/types/wlr_primary_selection.h>
+#include <wlr/types/wlr_primary_selection_v1.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_server_decoration.h>
 #include <wlr/types/wlr_surface.h>
@@ -132,6 +135,7 @@ static struct wlr_input_device keyboard_device;
 static struct wl_event_source *frame_timer;
 static int frame_armed;
 static struct wl_listener new_surface, new_decoration;
+static struct wl_listener set_selection, set_primary;
 
 
 static uint32_t now_ms(void)
@@ -265,6 +269,36 @@ static void unmultiply(uint32_t *to, const uint32_t *from, int n, uint32_t forma
 }
 
 /* --- the app's windows --------------------------------------------------------------------------- */
+
+/* --- copy and paste ----------------------------------------------------------------------------
+ *
+ * Between Linux apps: all are on this one seat, and wlroots passes what one
+ * offers to whichever has the keyboard; the data goes from app to app through
+ * a pipe. Two clipboards, as on any Linux desktop: what's copied, and what's
+ * merely selected (pasted with the middle button). Only one user's apps run at
+ * a time (platform/linuxuser.c), and both clipboards go with the app that
+ * filled them. Nothing is taken while the screen is locked. LiteKern X's own
+ * apps have no part in it. */
+
+static void on_set_selection(struct wl_listener *l, void *data)
+{
+    (void)l;
+    struct wlr_seat_request_set_selection_event *e = data;
+    if (!blocked())
+        wlr_seat_set_selection(seat, e->source, e->serial);
+    else if (e->source)
+        wlr_data_source_destroy(e->source);
+}
+
+static void on_set_primary(struct wl_listener *l, void *data)
+{
+    (void)l;
+    struct wlr_seat_request_set_primary_selection_event *e = data;
+    if (!blocked())
+        wlr_seat_set_primary_selection(seat, e->source, e->serial);
+    else if (e->source)
+        wlr_primary_selection_source_destroy(e->source);
+}
 
 static void release_keys(struct wlapp *a);
 
@@ -1215,6 +1249,12 @@ static int start_compositor(void)
     new_decoration.notify = on_new_decoration;
     wl_signal_add(&decorations->events.new_toplevel_decoration, &new_decoration);
     shell_popup_input(popup_pointer);
+    if (!wlr_primary_selection_v1_device_manager_create(display))
+        goto fail;
+    set_selection.notify = on_set_selection;
+    wl_signal_add(&seat->events.request_set_selection, &set_selection);
+    set_primary.notify = on_set_primary;
+    wl_signal_add(&seat->events.request_set_primary_selection, &set_primary);
 
     wlr_keyboard_init(&keyboard, &keyboard_impl);
     wlr_input_device_init(&keyboard_device, WLR_INPUT_DEVICE_KEYBOARD, &device_impl, "LiteKern X", 0, 0);

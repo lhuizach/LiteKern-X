@@ -361,6 +361,17 @@ Limits:
 - Names are the untranslated ones, plain ASCII, at most 23 characters.
 - Nothing checks that an app can work: ones needing X11 (part 6), a D-Bus session or more of Wayland may not.
 
+### Part 5: copy and paste (29 Nov 2026)
+
+Linux apps copy and paste between each other: the clipboard, and selected text pasted with the middle button. In the terminal the keys are Ctrl+Shift+C and Ctrl+Shift+V.
+
+- All apps share one seat (`platform/wayland/wayland.c`); the data goes from app to app, not through the shell.
+- Nothing new is taken while the screen is locked or the screen saver is on. Only one user's apps run at a time, so nothing crosses users.
+
+Tested in a hidden copy: copied in `mousepad`, pasted in `foot`; selected in `foot` by dragging, copied, pasted in `mousepad` with Ctrl+V and with the middle button.
+
+Limits: no drag and drop. What was copied is gone when the app it came from closes. LiteKern X's own apps take no part. Not tried: pictures or large amounts, and the lock screen's refusal.
+
 ## The loader and the Install button (asked by the owner, 29 Nov 2026)
 
 First: the owner downloaded Galculator with `apt-get download galculator` in LiteKern X's terminal, installed it from Files and ran it: it all worked. They also installed Pragha the same way, with 64 more packages (15,882 KB downloaded), per the log: downloading what a package needs works, which part 7's own tests hadn't tried.
@@ -395,6 +406,6 @@ On a screen bigger than the 1024x600 wallpapers, the Linux builds now enlarge th
 
 - [x] 1. Debian in a VM (problems 3 to 7 still open)
 - [x] 2. One Linux app in a window (limits above)
-- [ ] 3. Normal use of Linux apps (parts 1 to 4 and 7 of 7 done)
+- [ ] 3. Normal use of Linux apps (parts 1 to 5 and 7 of 7 done)
 - [ ] 4. The Eee PC
 - [ ] 5. Other PCs and an installer
