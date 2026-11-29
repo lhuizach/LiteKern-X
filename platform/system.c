@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <sys/reboot.h>
 #include <sys/sysinfo.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -171,6 +172,22 @@ int power_can_off(void)
 
 static void __attribute__((noreturn)) power(int how, const char *what)
 {
+    /* Started by Debian at boot (linux/debian/autostart/): Debian does it, so
+     * that its own services stop and its disks are left tidy. */
+    if (getenv("LKX_SYSTEMD")) {
+        kprintf("power: %s (through systemd)\n", what);
+        sync();
+        pid_t pid = fork();
+        if (!pid) {
+            execl("/bin/systemctl", "systemctl", "--no-block",
+                  how == RB_AUTOBOOT ? "reboot" : "poweroff", (char *)0);
+            _exit(127);
+        }
+        int status = 0;
+        if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status))
+            kprintf("power: systemd refused (%s)\n", what);
+        plat_exit(0);
+    }
     if (!getenv("LKX_TARGET")) {
         kprintf("power: %s (the PC build exits)\n", what);
         plat_exit(0);

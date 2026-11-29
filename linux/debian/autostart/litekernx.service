@@ -1,0 +1,21 @@
+# LiteKern X as what Debian starts. install.sh puts the source folder in place
+# of @REPO@ and installs this (docs/DEBIAN-PLAN.md, "Starting at boot").
+[Unit]
+Description=LiteKern X desktop
+After=systemd-user-sessions.service getty@tty1.service
+Conflicts=getty@tty1.service
+# If it can't stay running, Debian's own login appears instead of a dead screen.
+StartLimitIntervalSec=60
+StartLimitBurst=4
+OnFailure=getty@tty1.service
+
+[Service]
+Environment=LKX_APPS=@REPO@/build-linux-wayland
+# Shut Down and Restart go to Debian. Not LKX_TARGET: Debian keeps its network.
+Environment=LKX_SYSTEMD=1
+ExecStart=@REPO@/build-linux-wayland/lkx-shell --backend drm --disk /var/lib/lkx-desktop/disk.img --keyboard qwerty
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

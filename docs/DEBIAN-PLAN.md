@@ -303,6 +303,17 @@ Limits:
 - Only `foot` and `mousepad` have been tried. Whether `mousepad` keeps its settings is unchecked.
 - The screen saver with a dialog open wasn't tried.
 
+## Starting at boot (added by the owner, 29 Nov 2026)
+
+`linux/debian/autostart/install.sh DISK.img` makes Debian start straight into LiteKern X: no GRUB menu, no Debian login. LiteKern X's own login stays for users with a password.
+
+- A systemd service, `litekernx`, runs the shell from the build folder with the disk `/var/lib/lkx-desktop/disk.img`. An existing disk there is never replaced. After a rebuild: `systemctl restart litekernx` (it closes open apps). Rebuilding doesn't update the app data inside that disk.
+- With `LKX_SYSTEMD` set, Shut Down and Restart are done by systemd. `LKX_TARGET` isn't set, so Debian keeps its network.
+- If the shell can't stay running (4 starts in a minute), Debian's login appears on the screen.
+- Getting back into Debian: hold Shift or tap Esc for the GRUB menu, or use SSH where it's set up. The script's header says how to undo it.
+
+Tested in the VM: restart from outside, Restart and Shut Down from LiteKern X's menu, a start from off, and a deliberately broken start (the login appeared). Not tried: the GRUB menu keys, a shell that crashes after running for a while, UEFI, real hardware. `tests/linux/test-linux.sh` wasn't run after this change.
+
 ## Progress
 
 - [x] 1. Debian in a VM (problems 3 to 7 still open)
