@@ -21,6 +21,9 @@
 #include "kernel/user.h"
 #include "kernel/wallpaper.h"
 #include "kernel/wm.h"
+#ifdef LKX_WAYLAND
+#include "platform/linuxfiles.h"
+#endif
 
 /* Copy a NUL-terminated string from the app, checking every byte's page. */
 static int user_string(char *dst, uint32_t src, int max)
@@ -123,8 +126,30 @@ static int volumes(uint32_t out, uint32_t max)
         if (s->supported)
             v[i].free_kib = (uint32_t)(fat_free_bytes(&s->fat) / 1024);
     }
+#ifdef LKX_WAYLAND
+    /* One more after the disks: the user's Linux files, read only. Writing to
+     * it finds no disk of that number. */
+    uint32_t at = (uint32_t)storage_count();
+    if (at < max) {
+        memset(&v[at], 0, sizeof(v[at]));
+        memcpy(v[at].name, LINUXFILES_NAME, sizeof(LINUXFILES_NAME));
+        v[at].supported = v[at].read_only = 1;
+    }
+    return storage_count() + 1;
+#else
     return storage_count();
+#endif
 }
+
+#ifdef LKX_WAYLAND
+static int linux_path(uint32_t vol, uint32_t upath, char *path)
+{
+    if (vol != (uint32_t)storage_count())
+        return 0;
+    int err = user_string(path, upath, K86_PATH_MAX);
+    return err ? err : 1;
+}
+#endif
 
 static char resolved[K86_PATH_MAX];     /* the folder resolve() last found, as the app wrote it */
 
@@ -212,6 +237,12 @@ static int fs_list(uint32_t vol, uint32_t upath, uint32_t out, uint32_t max)
     uint32_t dir;
     if (max > 4096 || user_check(out, max * sizeof(struct k86_dirent), 1))
         return -EFAULT;
+#ifdef LKX_WAYLAND
+    char path[K86_PATH_MAX];
+    int lx = linux_path(vol, upath, path);
+    if (lx)
+        return lx < 0 ? lx : linuxfiles_list(path, (struct k86_dirent *)out, max);
+#endif
     int err = resolve(vol, upath, &v, &dir);
     if (err)
         return err;
@@ -454,6 +485,14 @@ static int fs_read(uint32_t vol, uint32_t upath, uint32_t uname, uint32_t buf, u
     char name[K86_NAME_MAX];
     if (len > 32 * 1024 * 1024 || user_check(buf, len, 1))
         return -EFAULT;
+#ifdef LKX_WAYLAND
+    char path[K86_PATH_MAX];
+    int lx = linux_path(vol, upath, path);
+    if (lx) {
+        int bad = lx < 0 ? lx : user_string(name, uname, sizeof(name));
+        return bad ? bad : linuxfiles_read(path, name, (void *)buf, len);
+    }
+#endif
     int err = resolve(vol, upath, &v, &dir);
     if (!err)
         err = user_string(name, uname, sizeof(name));

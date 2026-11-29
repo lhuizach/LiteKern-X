@@ -204,7 +204,17 @@ Tested in the VM with screenshots and the virtual mouse and keyboard. There is n
 
 The parts, in order: 1 users and safety, 2 app windows, 3 menus, 4 the app list, 5 copy and paste, 6 X11 apps through Xwayland. The lock screen must block input to whatever each part adds. Rough estimate for all six: 14 to 26 hours of work.
 
-Not part of it: copy and paste with LiteKern X's own apps, and showing Linux apps' files in LiteKern X's Files.
+Not part of it: copy and paste with LiteKern X's own apps, and changing Linux apps' files from LiteKern X's Files.
+
+### Linux files in Files (added by the owner, 29 Nov 2026)
+
+Files has a switcher, LiteKern | Linux. The Linux side is the logged-in user's Linux home folder, **read only**: folders, and the text and picture files Files can show. Files also leaves the boot disk's `LiteKern` folder (settings, users) out of its list.
+
+- A short-lived process closes everything of the shell's, becomes the user's Linux account, then reads (`platform/linuxfiles.c`). The shell waits at most 3 s.
+- Hidden names, links, pipes and anything else but files and folders are left out; no link is followed.
+- Tested on Debian, in a copy with its own temporary Linux folders: listing, opening a text file, a folder, switching back; hidden names, links and a pipe didn't show; a root-only file was refused.
+- Not tried: an app asking for `..` or a link by name (Files never does), pictures, very large folders, a second user, and a screen locked meanwhile.
+- Not built: creating, renaming, deleting or copying; opening a file in Text Editor.
 
 ### Part 7: installing apps (added by the owner, 28 Nov 2026; not started)
 
@@ -217,7 +227,7 @@ Done right after part 4, which shows installed apps in the app list. Estimate: 5
 - The file is first copied where only root can change it, so what was shown is what gets installed. A link in the user's home mustn't make root read another file.
 - It reports progress and failures, among them a file made for another processor (this is `i386`). The lock screen blocks its input.
 
-First: stop the log recording typed keys (`log_key()` in `kernel/apps.c`), or it would record the admin's password.
+First: stop the log recording typed keys (`log_key()` in `kernel/apps.c`), or it would record the admin's password. Done on 28 Nov 2026: only test builds log them (`-DLKX_LOG_KEYS`).
 
 Not included: removing apps, installing by name from Debian's collection, AppImage, `.run`, `.sh` and Windows installers. A `.deb`'s setup scripts run as root, so installing one means trusting it with the whole system.
 

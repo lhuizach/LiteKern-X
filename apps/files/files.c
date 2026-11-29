@@ -6,6 +6,9 @@
  * the header's back button or Backspace goes up. Unsupported partitions are
  * listed but won't open; read-only ones can't be changed.
  *
+ * On Debian the header has a switcher, LiteKern | Linux: the other side is the
+ * user's Linux home folder, read only (platform/linuxfiles.h).
+ *
  * Text files (up to 64 KB) open in a simple viewer: wrapped lines, the arrow
  * keys and Page Up/Down to scroll, Backspace, Esc or the back button to
  * return. Pictures (PNG, JPEG, BMP: picture.c) open fitted to the window,
@@ -31,6 +34,9 @@
 #define BACK_ID 1
 #define WALLPAPER_ID 2
 #define LOCK_ID 3
+#define LITEKERN_ID 4
+#define LINUX_ID 5
+#define LINUX_DISK "Linux files"       /* the name the Debian build gives it, last of the disks */
 
 struct item {
     struct k86_dirent e;
@@ -47,6 +53,12 @@ static int nvolumes;
 static int vol = -1;                    /* -1: Places */
 static char path[K86_PATH_MAX];         /* "/Documents/Work" in vol; "/" at its root */
 static int depth;
+
+/* The user's Linux files (Debian only), the other side of the header's
+ * switcher. Not counted in nvolumes: volumes[linux_vol] comes just after
+ * LiteKern X's disks, and is never in Places. -1: none, and no switcher. */
+static int linux_vol = -1;
+static struct { int vol, depth; char path[K86_PATH_MAX]; } side[2];    /* where each side was left */
 
 static struct k86_window win;
 static struct gfx_surface canvas;
@@ -142,7 +154,8 @@ static void set_status(const char *text, int error)
 static const char *why(int err)
 {
     return err == -ENOSPC ? ": the disk or folder is full." : err == -EROFS ? ": this disk is read-only."
-         : err == -EEXIST ? ": that name is taken." : ": the disk reported an error.";
+         : err == -EEXIST ? ": that name is taken." : err == -EACCES ? ": you aren't allowed to."
+         : ": the disk reported an error.";
 }
 
 static void error_status(const char *what, int err)
@@ -166,7 +179,22 @@ static const char *folder_name(void)
     return p;
 }
 
+static int on_linux(void)
+{
+    return linux_vol >= 0 && vol == linux_vol;
+}
+
 /* --- loading ------------------------------------------------------------------ */
+
+static void find_volumes(void)
+{
+    nvolumes = k86_volumes(volumes, MAX_VOLUMES);
+    if (nvolumes > MAX_VOLUMES)
+        nvolumes = MAX_VOLUMES;
+    linux_vol = -1;
+    if (nvolumes > 0 && !strcmp(volumes[nvolumes - 1].name, LINUX_DISK))
+        linux_vol = --nvolumes;
+}
 
 static int before(const struct k86_dirent *a, const struct k86_dirent *b)
 {
@@ -207,13 +235,19 @@ static void where(void)
     status_error = 0;
 }
 
+/* LiteKern X's own folder at the top of the boot disk (settings, users): not
+ * something to browse. Only hidden here; nothing about it changes. */
+static int hidden(const struct k86_dirent *e)
+{
+    return !depth && e->is_dir && !memcmp(volumes[vol].name, "Boot disk", 9) &&
+           !name_cmp(e->name, "LiteKern");
+}
+
 static void load(const char *select)
 {
     nitems = truncated = 0;
     if (vol < 0) {
-        nvolumes = k86_volumes(volumes, MAX_VOLUMES);
-        if (nvolumes > MAX_VOLUMES)
-            nvolumes = MAX_VOLUMES;
+        find_volumes();
         for (int i = 0; i < nvolumes; i++) {
             struct item *it = &items[nitems++];
             memset(it, 0, sizeof(*it));
@@ -235,7 +269,8 @@ static void load(const char *select)
         } else {
             truncated = n > MAX_ITEMS;
             for (int i = 0; i < n && i < MAX_ITEMS; i++)
-                add_item(&listing[i]);
+                if (!hidden(&listing[i]))
+                    add_item(&listing[i]);
         }
     }
     wg_list_set_count(&list, nitems);
@@ -352,13 +387,22 @@ static void show_header(void)
     struct k86_header h;
     memset(&h, 0, sizeof(h));
     append(h.title, viewing ? view_name : folder_name(), h.title + sizeof(h.title));
-    if (viewing || (vol >= 0 && (depth > 0 || nvolumes > 1))) {
+    if (viewing || (vol >= 0 && (depth > 0 || (nvolumes > 1 && !on_linux())))) {
         h.nbuttons = 1;
         h.buttons[0].side = 0;
         h.buttons[0].icon = 1;              /* back */
         h.buttons[0].id = BACK_ID;
     }
-    if (viewing == 2) {
+    if (!viewing && linux_vol >= 0) {       /* the switcher: two tabs */
+        for (int i = 0; i < 2; i++) {
+            h.buttons[h.nbuttons].side = 0;
+            h.buttons[h.nbuttons].id = i ? LINUX_ID : LITEKERN_ID;
+            h.buttons[h.nbuttons].selected = i == on_linux();
+            append(h.buttons[h.nbuttons].label, i ? "Linux" : "LiteKern", h.buttons[h.nbuttons].label + 16);
+            h.nbuttons++;
+        }
+    }
+    if (viewing == 2 && !on_linux()) {      /* wallpapers come from LiteKern X's disks */
         static const struct { int id; const char *label; } pb[] = {
             { WALLPAPER_ID, "Set Wallpaper" }, { LOCK_ID, "Set Lock Screen" } };   /* right to left */
         for (int i = 0; i < 2; i++) {
@@ -657,12 +701,28 @@ static void go_back(void)
         else
             *slash = '\0';
         depth--;
-    } else if (nvolumes > 1) {
+    } else if (nvolumes > 1 && !on_linux()) {
         vol = -1;
     } else {
         return;
     }
     refresh(from);
+}
+
+/* The switcher: to the other side, where it was left. */
+static void switch_side(int to_linux)
+{
+    if (linux_vol < 0 || viewing || dialog_for != NONE || to_linux == on_linux())
+        return;
+    int from = !to_linux;
+    side[from].vol = vol;
+    side[from].depth = depth;
+    memcpy(side[from].path, path, sizeof(path));
+    vol = side[to_linux].vol;
+    depth = side[to_linux].depth;
+    memcpy(path, side[to_linux].path, sizeof(path));
+    k86_logf("files: switch to %s", to_linux ? "Linux" : "LiteKern");
+    refresh(0);
 }
 
 /* --- actions ------------------------------------------------------------------------- */
@@ -860,7 +920,9 @@ int main(void)
     list = (struct wg_list){ .selected = -1, .hover = -1, .row = row, .last_click_row = -1 };
     layout();
 
-    nvolumes = k86_volumes(volumes, MAX_VOLUMES);
+    find_volumes();
+    side[1].vol = linux_vol;
+    side[1].path[0] = '/';
     if (nvolumes == 1 && volumes[0].supported)
         open_volume(0);                     /* only one disk: straight in */
     /* With accounts, your home folder ("/Users/Ann"): that's where your files are. */
@@ -891,6 +953,8 @@ int main(void)
         case K86_EVENT_HEADER:
             if (ev.id == BACK_ID)
                 go_back();
+            else if (ev.id == LITEKERN_ID || ev.id == LINUX_ID)
+                switch_side(ev.id == LINUX_ID);
             else if (ev.id == WALLPAPER_ID && viewing == 2)
                 set_wallpaper(K86_WALLPAPER_DESKTOP);
             else if (ev.id == LOCK_ID && viewing == 2)
