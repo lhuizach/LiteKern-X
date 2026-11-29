@@ -19,4 +19,8 @@ int linuxfiles_list(const char *path, struct k86_dirent *out, uint32_t max);
  * many were read, or a negative error. */
 int linuxfiles_read(const char *path, const char *name, void *buf, uint32_t len);
 
+/* All of that file into `fd`, up to `max` bytes. 0, -EFBIG if it's bigger,
+ * or another negative error. */
+int linuxfiles_copy(const char *path, const char *name, int fd, uint32_t max);
+
 #endif

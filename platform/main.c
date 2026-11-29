@@ -38,6 +38,7 @@
 #include "kernel/wm.h"
 #include "defaults.h"
 #ifdef LKX_WAYLAND
+#include "platform/debinstall.h"
 #include "platform/linuxuser.h"
 #endif
 
@@ -157,6 +158,9 @@ void idle_step(int busy)
     screensaver_poll();
     net_poll();
     kmsg_poll();
+#ifdef LKX_WAYLAND
+    debinstall_poll();
+#endif
     if (give_up_ms && uptime_ms() > give_up_ms) {
         kprintf("lkx-shell: --for ran out\n");
         plat_exit(1);

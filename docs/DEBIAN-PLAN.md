@@ -216,7 +216,9 @@ Files has a switcher, LiteKern | Linux. The Linux side is the logged-in user's L
 - Not tried: an app asking for `..` or a link by name (Files never does), pictures, very large folders, a second user, and a screen locked meanwhile.
 - Not built: creating, renaming, deleting or copying; opening a file in Text Editor.
 
-### Part 7: installing apps (added by the owner, 28 Nov 2026; not started)
+### Part 7: installing apps (added by the owner, 28 Nov 2026; built 29 Nov)
+
+Opening a `.deb` on the Linux side of Files shows what it would do and an Install button. Results are under "How part 7 works", below the plan for it.
 
 Done right after part 4, which shows installed apps in the app list. Estimate: 5 to 9 hours, not in the figure above.
 
@@ -230,6 +232,25 @@ Done right after part 4, which shows installed apps in the app list. Estimate: 5
 First: stop the log recording typed keys (`log_key()` in `kernel/apps.c`), or it would record the admin's password. Done on 28 Nov 2026: only test builds log them (`-DLKX_LOG_KEYS`).
 
 Not included: removing apps, installing by name from Debian's collection, AppImage, `.run`, `.sh` and Windows installers. A `.deb`'s setup scripts run as root, so installing one means trusting it with the whole system.
+
+#### How part 7 works
+
+Every rule is enforced in the shell (`platform/debinstall.c`); Files only shows it and passes the password on.
+
+- The file is read by a process that has become the user's Linux account, and copied (up to 200 MB) into `/var/lib/lkx-install`, root's alone. That copy is checked and installed.
+- Refused: a file that isn't a package, one for another processor, one Debian can't satisfy, one that would remove packages, one already installed. Downgrades are left to apt, which refuses them with `--yes`.
+- Install needs the person who opened it, an admin with a password, typed each time. After a few wrong ones a wait grows to 30 s.
+- apt runs with no input, its own environment and none of the shell's open files. `litekernx` now has `KillMode=process`, so restarting the shell doesn't kill it, and Shut Down and Restart wait up to 10 minutes for it.
+
+Tested on Debian in a hidden copy at 1024x600 with five made-up packages: wrong processor, not a package, would remove `mousepad`, a missing dependency, and a good one. The first four were refused. The good one: three wrong passwords, the right one refused during the wait and accepted after it; its app appeared in the app menu. Also: installed already; a standard user and an admin without a password got no Install button and the reason; locking with the password box open let nothing through to it. The test package was removed afterwards.
+
+Not tried:
+
+- **A package that needs others downloaded** (it needs the owner's yes), so downloading, the size shown for it and progress on a real install.
+- Shut Down, a shell restart or a full disk during an installation; a very large file; a second user opening the screen while one installs; a setup script that asks a question or never ends (nothing stops one).
+- A rogue app calling the installer directly (only Files does; the checks are in the shell).
+
+Limits: no progress bar, only "Installing". The screen freezes while the file is copied (up to 20 s) and while Shut Down waits. apt's package lists are as Debian last fetched them: old ones can make a download fail.
 
 ### Part 1: users and safety (28 Nov 2026)
 
@@ -357,6 +378,6 @@ On a screen bigger than the 1024x600 wallpapers, the Linux builds now enlarge th
 
 - [x] 1. Debian in a VM (problems 3 to 7 still open)
 - [x] 2. One Linux app in a window (limits above)
-- [ ] 3. Normal use of Linux apps (parts 1 to 4 of 7 done)
+- [ ] 3. Normal use of Linux apps (parts 1 to 4 and 7 of 7 done)
 - [ ] 4. The Eee PC
 - [ ] 5. Other PCs and an installer

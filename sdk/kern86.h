@@ -257,6 +257,12 @@ static inline int k86_touchpad_set(int speed)
     return k86_call(SYS_TOUCHPAD_SET, (uint32_t)speed, 0, 0, 0);
 }
 
+/* Install a .deb (kernel/kern86_abi.h, SYS_DEB). */
+static inline int k86_deb(struct k86_deb *d)
+{
+    return k86_call(SYS_DEB, (uint32_t)d, 0, 0, 0);
+}
+
 /* zone: an index in kernel/timezones.h. */
 static inline int k86_timezone_set(int zone)
 {

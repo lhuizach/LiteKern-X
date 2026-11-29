@@ -22,6 +22,7 @@
 #include "kernel/wallpaper.h"
 #include "kernel/wm.h"
 #ifdef LKX_WAYLAND
+#include "platform/debinstall.h"
 #include "platform/linuxfiles.h"
 #endif
 
@@ -641,6 +642,12 @@ int sys_app(uint32_t nr, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uin
     case SYS_BRIGHTNESS_SET: return machine_set_brightness((int)a1);
     case SYS_TIMEZONE_SET:   return machine_set_timezone((int)a1);
     case SYS_TOUCHPAD_SET:   return machine_set_touchpad((int)a1);
+#ifdef LKX_WAYLAND
+    case SYS_DEB:
+        if (user_check(a1, sizeof(struct k86_deb), 1))
+            return -EFAULT;
+        return debinstall_call((struct k86_deb *)a1);
+#endif
     default:                 return -ENOSYS;
     }
 }

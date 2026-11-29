@@ -16,6 +16,9 @@ Environment=LKX_SYSTEMD=1
 ExecStart=@REPO@/build-linux-wayland/lkx-shell --backend drm --disk /var/lib/lkx-desktop/disk.img --keyboard qwerty
 Restart=always
 RestartSec=2
+# Stopping the shell stops only it: an installation it started (apt) carries on.
+# Linux apps left behind are stopped by the shell when it next starts.
+KillMode=process
 
 [Install]
 WantedBy=multi-user.target

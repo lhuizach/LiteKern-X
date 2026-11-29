@@ -289,4 +289,49 @@ int linuxfiles_read(const char *path, const char *name, void *buf, uint32_t len)
     return result;
 }
 
+#define COPY_MS 20000
+
+int linuxfiles_copy(const char *path, const char *name, int fd, uint32_t max)
+{
+    struct linuxuser as;
+    pid_t child;
+    int from = start(&as, &child);
+    if (from < 0)
+        return from;
+    if (!child) {
+        int dir = open_folder(as.home, path);
+        if (dir < 0)
+            answer(dir);
+        else
+            do_read(dir, name, max + 1);        /* one more, to know it's too big */
+        _exit(0);
+    }
+    long long until = now_ms() + COPY_MS;
+    static char piece[16384];
+    uint32_t got = 0;
+    int result = -EIO;
+    for (;;) {
+        int count;
+        if (receive(from, &count, sizeof(count), until))
+            break;
+        if (count <= 0) {
+            result = count;
+            break;
+        }
+        if ((size_t)count > sizeof(piece) || receive(from, piece, (size_t)count, until))
+            break;
+        got += (uint32_t)count;
+        if (got > max) {
+            result = -EFBIG;
+            break;
+        }
+        if (write(fd, piece, (size_t)count) != count)
+            break;
+    }
+    finish(from, child);
+    if (result < 0)
+        kprintf("linux files: couldn't copy a file (%d)\n", result);
+    return result;
+}
+
 #endif

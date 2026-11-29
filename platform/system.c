@@ -3,6 +3,9 @@
 #define _GNU_SOURCE                 /* memfd_create */
 #include "platform/platform.h"
 #include "kernel/pci.h"
+#ifdef LKX_WAYLAND
+#include "platform/debinstall.h"
+#endif
 #include "kernel/pmm.h"
 #include "kernel/power.h"
 #include "kernel/printk.h"
@@ -172,6 +175,16 @@ int power_can_off(void)
 
 static void __attribute__((noreturn)) power(int how, const char *what)
 {
+#ifdef LKX_WAYLAND
+    /* Never while packages are half installed (platform/debinstall.h). */
+    if (debinstall_installing()) {
+        kprintf("power: %s waits for the installation to finish\n", what);
+        for (int i = 0; i < 6000 && debinstall_installing(); i++) {    /* 10 minutes at most */
+            usleep(100000);
+            debinstall_poll();
+        }
+    }
+#endif
     /* Started by Debian at boot (linux/debian/autostart/): Debian does it, so
      * that its own services stop and its disks are left tidy. */
     if (getenv("LKX_SYSTEMD")) {

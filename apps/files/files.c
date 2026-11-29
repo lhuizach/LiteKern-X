@@ -36,6 +36,7 @@
 #define LOCK_ID 3
 #define LITEKERN_ID 4
 #define LINUX_ID 5
+#define INSTALL_ID 6
 #define LINUX_DISK "Linux files"       /* the name the Debian build gives it, last of the disks */
 
 struct item {
@@ -70,10 +71,11 @@ static struct wg_list list;
 static struct wg_button b_new_folder, b_new_file, b_rename, b_delete;
 static struct wg_button *const bar[] = { &b_new_folder, &b_new_file, &b_rename, &b_delete };
 
-enum action { NONE, NEW_FILE, NEW_FOLDER, RENAME, DELETE };
+enum action { NONE, NEW_FILE, NEW_FOLDER, RENAME, DELETE, INSTALL };
 static struct wg_dialog dialog;
 static enum action dialog_for;
 static char dialog_text[128];
+static struct k86_deb deb;               /* the package being looked at */
 
 /* The text viewer (Phase 3 §3). */
 #define VIEW_MAX (64 * 1024)
@@ -412,6 +414,12 @@ static void show_header(void)
             h.nbuttons++;
         }
     }
+    if (viewing == 3 && deb.state == K86_DEB_READY && deb.admin && deb.has_password) {
+        h.buttons[h.nbuttons].side = 1;
+        h.buttons[h.nbuttons].id = INSTALL_ID;
+        append(h.buttons[h.nbuttons].label, "Install", h.buttons[h.nbuttons].label + 16);
+        h.nbuttons++;
+    }
     k86_header(&h);
 }
 
@@ -495,8 +503,12 @@ static void draw_view(void)
     }
     char info[64];
     char *end = info + sizeof(info);
-    size_text(info, sizeof(info), (uint32_t)view_len);
-    append(info + strlen(info), view_lines == 1 ? ", 1 line" : "", end);
+    if (viewing == 3) {
+        append(info, "Install a package", end);
+    } else {
+        size_text(info, sizeof(info), (uint32_t)view_len);
+        append(info + strlen(info), view_lines == 1 ? ", 1 line" : "", end);
+    }
     wg_label_centred(&canvas, canvas.w / 2, 20, info, WG_TEXT_DIM);
     show((struct gfx_rect){ 0, 0, canvas.w, canvas.h });
 }
@@ -569,10 +581,196 @@ static void set_wallpaper(int where)
     draw_status();
 }
 
+/* --- installing a package (Debian only; viewing == 3) --------------------------------
+ * What's shown comes from the system (platform/debinstall.c), which checks
+ * everything again itself: this only asks and passes the password on. */
+
+static void add_text(const char *s)
+{
+    char *end = view_text + sizeof(view_text);
+    append(view_text + view_len, s, end);
+    view_len += (int)strlen(view_text + view_len);
+}
+
+static void add_size(const char *what, uint32_t kib)
+{
+    char size[24];
+    free_text(size, sizeof(size), kib);
+    add_text(what);
+    add_text(size);
+}
+
+static void install_text(void)
+{
+    view_len = 0;
+    view_text[0] = '\0';
+    if (deb.package[0]) {
+        add_text(deb.package);
+        add_text("  ");
+        add_text(deb.version);
+        add_text("\n");
+        add_text(deb.summary);
+        add_text("\n\n");
+    }
+    if (deb.state == K86_DEB_CHECKING)
+        add_text("Checking the package" TEXT_ELLIPSIS);
+    else if (deb.state == K86_DEB_INSTALLING)
+        add_text("Installing" TEXT_ELLIPSIS " This can take a few minutes. Don't turn the computer off.");
+    else if (deb.state == K86_DEB_READY) {
+        if (deb.replaces)
+            add_text("This replaces the version that's installed.\n");
+        if (deb.others) {
+            char n[12];
+            append_num(n, (uint32_t)deb.others, n + sizeof(n));
+            add_text("It also installs or updates ");
+            add_text(n);
+            add_text(deb.others == 1 ? " other package: " : " other packages: ");
+            add_text(deb.changes);
+            int named = deb.changes[0] ? 1 : 0;
+            for (const char *p = deb.changes; *p; p++)
+                named += *p == ',';
+            if (named < deb.others)
+                add_text(", and more");
+            add_text("\n");
+        } else {
+            add_text("No other packages are needed.\n");
+        }
+        add_size("To download: ", deb.download_kib);
+        add_size(". The package itself takes about ", deb.installed_kib);
+        add_text(" once installed.\n\nIts setup scripts run with full control of this computer. "
+                 "Install it only if you trust where it came from.");
+        if (!deb.admin)
+            add_text("\n\nOnly an admin can install apps.");
+        else if (!deb.has_password)
+            add_text("\n\nTo install it, first set a password for your account: Settings, Users.");
+    }
+    if (deb.message[0]) {
+        add_text(view_len ? "\n\n" : "");
+        add_text(deb.message);
+    }
+    view_card = view_rect();
+    view_wrap();
+}
+
+static void draw_install(void)
+{
+    install_text();
+    int max = view_lines - view_rows();
+    view_top = view_top > max ? (max > 0 ? max : 0) : view_top;
+    draw_view();
+    if (dialog_for == INSTALL) {
+        wg_dialog_layout(&dialog, canvas.w, canvas.h);
+        wg_dialog_show(&canvas, &dialog);
+        show((struct gfx_rect){ 0, 0, canvas.w, canvas.h });
+    }
+}
+
+static int deb_call(int op)
+{
+    deb.op = op;
+    return k86_deb(&deb);
+}
+
+static void open_install(const struct k86_dirent *e)
+{
+    memset(&deb, 0, sizeof(deb));
+    deb.vol = vol;
+    append(deb.path, path, deb.path + sizeof(deb.path));
+    append(deb.name, e->name, deb.name + sizeof(deb.name));
+    view_name[0] = '\0';
+    append(view_name, e->name, view_name + sizeof(view_name));
+    set_status("Reading the package" TEXT_ELLIPSIS, 0);
+    draw_status();
+    int err = deb_call(K86_DEB_OPEN);
+    k86_logf("files: package %s (%d)", e->name, err);
+    viewing = 3;
+    view_top = 0;
+    k86_timer_set(500);
+    show_header();
+    draw_install();
+}
+
+/* The timer, while the system is checking or installing. */
+static void install_tick(void)
+{
+    static struct k86_deb was;
+    was = deb;
+    deb_call(K86_DEB_STATUS);
+    if (deb.state != K86_DEB_CHECKING && deb.state != K86_DEB_INSTALLING)
+        k86_timer_set(0);
+    if (deb.state == was.state && !strcmp(deb.message, was.message))
+        return;
+    k86_logf("files: package state %d", deb.state);
+    view_top = 0;
+    show_header();
+    draw_install();
+}
+
+static void ask_password(void)
+{
+    if (deb.state != K86_DEB_READY || !deb.admin || !deb.has_password)
+        return;
+    wg_dialog_init(&dialog, "Install Package", "Type your password to install it.", "Install",
+                   WG_BUTTON_SUGGESTED, 1);
+    dialog.entry.secret = 1;
+    dialog_for = INSTALL;
+    draw_install();
+}
+
+static void forget_password(void)
+{
+    memset(dialog.entry.text, 0, sizeof(dialog.entry.text));
+    dialog.entry.len = dialog.entry.cursor = dialog.entry.scroll = 0;
+}
+
+static void install_choice(int choice)
+{
+    if (choice == WG_DIALOG_NONE) {
+        if (dialog.dirty || dialog.entry.dirty) {
+            wg_dialog_draw(&canvas, &dialog);
+            show(dialog.r);
+        }
+        return;
+    }
+    if (choice) {
+        memset(deb.password, 0, sizeof(deb.password));
+        append(deb.password, dialog.entry.text, deb.password + sizeof(deb.password));
+        forget_password();
+        int err = deb_call(K86_DEB_INSTALL);
+        memset(deb.password, 0, sizeof(deb.password));
+        if (err == -EACCES) {               /* the wrong password: ask again */
+            wg_dialog_set_body(&dialog, deb.message, 1);
+            deb.message[0] = '\0';
+            draw_install();
+            return;
+        }
+        if (deb.state == K86_DEB_INSTALLING)
+            k86_timer_set(500);
+    }
+    forget_password();
+    dialog_for = NONE;
+    view_top = 0;
+    show_header();
+    draw_install();
+}
+
+static void leave_install(void)
+{
+    forget_password();
+    dialog_for = NONE;
+    k86_timer_set(0);
+    deb_call(K86_DEB_CLOSE);                /* an installation under way carries on */
+}
+
 /* Open a file: pictures and text up to VIEW_MAX are shown; anything else
  * says why not. */
 static void open_file(const struct k86_dirent *e)
 {
+    int len = (int)strlen(e->name);
+    if (on_linux() && len > 4 && !name_cmp(e->name + len - 4, ".deb")) {
+        open_install(e);
+        return;
+    }
     if (picture_named(e->name)) {
         open_picture(e);
         return;
@@ -681,6 +879,8 @@ static void activate(int i)
 static void go_back(void)
 {
     char from[K86_NAME_MAX];
+    if (viewing == 3)
+        leave_install();
     if (viewing) {
         if (viewing == 2)
             picture_close();
@@ -754,6 +954,7 @@ static void open_dialog(enum action a)
                                            : "It will be gone for good.",
                        "Delete", WG_BUTTON_DESTRUCTIVE, 0);
         break;
+    case INSTALL:                           /* ask_password()'s */
     case NONE:
         return;
     }
@@ -837,6 +1038,19 @@ static void dialog_choice(int choice)
 
 static void key(const struct key_event *k)
 {
+    if (viewing == 3) {
+        if (!k->pressed)
+            return;
+        if (dialog_for == INSTALL)
+            install_choice(wg_dialog_key(&dialog, k));
+        else if (k->key == KEY_BACKSPACE || k->key == KEY_ESC)
+            go_back();
+        else if (k->key == KEY_ENTER)
+            ask_password();
+        else
+            view_key(k);
+        return;
+    }
     if (viewing) {
         if (k->pressed)
             view_key(k);
@@ -864,6 +1078,11 @@ static void key(const struct key_event *k)
 
 static void pointer(const struct k86_event *ev)
 {
+    if (viewing == 3 && dialog_for == INSTALL) {
+        struct wg_pointer at = wg_pointer_make(ev->x, ev->y, ev->buttons, ev->changed, ev->time_ms);
+        install_choice(wg_dialog_pointer(&dialog, &at));
+        return;
+    }
     if (viewing)
         return;
     struct wg_pointer p = wg_pointer_make(ev->x, ev->y, ev->buttons, ev->changed, ev->time_ms);
@@ -894,7 +1113,9 @@ static void resized(int w, int h)
     canvas.w = w;
     canvas.h = h;
     layout();
-    if (viewing == 2) {
+    if (viewing == 3) {
+        draw_install();
+    } else if (viewing == 2) {
         draw_picture();
     } else if (viewing) {
         int top = view_top;
@@ -951,7 +1172,9 @@ int main(void)
                 draw_dirty();
             break;
         case K86_EVENT_HEADER:
-            if (ev.id == BACK_ID)
+            if (ev.id == INSTALL_ID && viewing == 3 && dialog_for == NONE)
+                ask_password();
+            else if (ev.id == BACK_ID)
                 go_back();
             else if (ev.id == LITEKERN_ID || ev.id == LINUX_ID)
                 switch_side(ev.id == LINUX_ID);
@@ -960,8 +1183,14 @@ int main(void)
             else if (ev.id == LOCK_ID && viewing == 2)
                 set_wallpaper(K86_WALLPAPER_LOCK);
             break;
+        case K86_EVENT_TIMER:
+            if (viewing == 3 && dialog_for == NONE)
+                install_tick();
+            break;
         case K86_EVENT_THEME:
-            if (viewing == 2)
+            if (viewing == 3)
+                draw_install();
+            else if (viewing == 2)
                 draw_picture();
             else if (viewing)
                 draw_view();

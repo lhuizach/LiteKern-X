@@ -251,6 +251,28 @@ struct k86_dirent {
 #define SYS_BRIGHTNESS_SET  35  /* ebx: the screen's brightness, 5-100 (%). Saved */
 #define SYS_TIMEZONE_SET    36  /* ebx: the time zone, an index in kernel/timezones.h. Saved */
 #define SYS_TOUCHPAD_SET    37  /* ebx: the touchpad's speed, 0-100 (50: the usual). Saved */
+#define SYS_DEB             38  /* ebx: struct k86_deb * in and out: install a .deb from the user's Linux
+                                 * files (Debian only; platform/debinstall.h). -ENOSYS elsewhere */
+
+#define K86_DEB_STATUS  0       /* op: only how things stand */
+#define K86_DEB_OPEN    1       /* look at the file `name` in `path` on disk `vol` */
+#define K86_DEB_INSTALL 2       /* install it; `password` is the user's own, and is wiped */
+#define K86_DEB_CLOSE   3       /* put it away (an installation under way carries on) */
+enum { K86_DEB_NONE, K86_DEB_CHECKING, K86_DEB_READY, K86_DEB_INSTALLING, K86_DEB_DONE, K86_DEB_FAILED };
+struct k86_deb {
+    int32_t op, vol;
+    char path[256];
+    char name[64];
+    char password[64];
+    /* back: */
+    int32_t state, admin, has_password;
+    int32_t replaces;           /* an older (or other) version is installed */
+    int32_t others;             /* how many more packages it installs or updates */
+    uint32_t download_kib, installed_kib;
+    char package[64], version[48], arch[16], summary[128];
+    char changes[384];          /* their names, as many as fit */
+    char message[160];
+};
 
 #define K86_BATTERY_DISCHARGING 0
 #define K86_BATTERY_CHARGING    1
