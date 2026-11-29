@@ -16,6 +16,10 @@ export KEYBOARD=qwerty
 
 selftest_src=tests/kernel/selftest_drivers.c
 make -s build/litekernx.img >/dev/null || exit 1
+# Only test builds log key presses (kernel/apps.h): the keyboard, Log app and
+# screen saver tests read those lines.
+KEYLOG=EXTRA_CFLAGS=-DLKX_LOG_KEYS
+make -s BUILD=build/test-keylog FAT_MB=64 $KEYLOG build/test-keylog/litekernx.img >/dev/null || exit 1
 make -s BUILD=build/test-fault EXTRA_CFLAGS=-DLKX_SELFTEST_FAULT build/test-fault/litekernx.img >/dev/null || exit 1
 make -s BUILD=build/test-drivers EXTRA_CFLAGS=-DLKX_SELFTEST_DRIVERS EXTRA_KERNEL_SRCS=$selftest_src \
     build/test-drivers/litekernx.img >/dev/null || exit 1
@@ -47,8 +51,8 @@ make -s BUILD=build/test-disk EXTRA_CFLAGS=-DLKX_SELFTEST_DISK \
 rm -f build/test-apps/litekernx.img build/test-apps/stage1.bin     # FAT_MB isn't a make dependency
 make -s BUILD=build/test-apps FAT_MB=64 "EXTRA_APPS=tests/apps/crash tests/apps/badcalls tests/apps/hang" \
     build/test-apps/litekernx.img >/dev/null || exit 1
-make -s BUILD=build/test-saver SCREENSAVER=2 build/test-saver/litekernx.img >/dev/null || exit 1
-make -s BUILD=build/test-azerty KEYBOARD=azerty build/test-azerty/litekernx.img >/dev/null || exit 1
+make -s BUILD=build/test-saver-keylog SCREENSAVER=2 $KEYLOG build/test-saver-keylog/litekernx.img >/dev/null || exit 1
+make -s BUILD=build/test-azerty KEYBOARD=azerty $KEYLOG build/test-azerty/litekernx.img >/dev/null || exit 1
 make -s BUILD=build/test-widgets EXTRA_CFLAGS=-DLKX_SELFTEST_WIDGETS \
     EXTRA_KERNEL_SRCS=tests/kernel/selftest_widgets.c build/test-widgets/litekernx.img >/dev/null || exit 1
 make -s BUILD=build/test-fakeec EXTRA_CFLAGS=-DLKX_FAKE_EC build/test-fakeec/litekernx.img >/dev/null || exit 1
@@ -273,7 +277,7 @@ check "patches an Intel video BIOS mode table to 1024x600 (q35, EeePC table)" \
 
 KEYS="a shift-a caps_lock b caps_lock 1 shift-1 ret up left ctrl-c esc backspace" \
 KEYS_DONE='^kbd: key 0x00e ascii 0x08' \
-    boot_until build/litekernx.img "$done_re" 20
+    boot_until build/test-keylog/litekernx.img "$done_re" 20
 check "keyboard: IRQ-driven key events decoded (shift, caps lock, ctrl, E0 keys)" \
     "^kbd: key 0x01e 'a'$" \
     "^kbd: key 0x02a mods 0x1$" \
@@ -406,7 +410,7 @@ check "Files: create, rename, delete and folders on the FAT32 partition (checked
 # the "scrolled back" indicator at the window's right edge.
 KEYS="move:$((LOG_X - 512)),344 press:1 release a b c d e f g h i j k l m home" KEYS_DONE="^kbd: key 0x026 'l'" \
 SCREEN="has=$TEXT@133,206,400,222 has=$TEXT@600,206,880,222 has=$TEXT@133,222,250,238" \
-    boot_until build/litekernx.img "$done_re" 20
+    boot_until build/test-keylog/litekernx.img "$done_re" 20
 check "Log app: the log in a window; Home shows its start with the indicator" \
     '^desktop: open Log$' \
     '^wm: open Log at 132,159 760x480$' \
@@ -994,13 +998,13 @@ check "follows a PCI-to-PCI bridge to its secondary bus" \
 # The screen saver (kernel/screensaver.h), after 2 s without input here: on
 # screen, then a key wakes the desktop and the key isn't passed on.
 saver_on_re='^screensaver: on \(idle [0-9]+ s\).?$|^PANIC: .*[0-9a-f)].?$'
-SCREEN="corner=000000" boot_until build/test-saver/litekernx.img "$saver_on_re" 20
+SCREEN="corner=000000" boot_until build/test-saver-keylog/litekernx.img "$saver_on_re" 20
 check "screen saver: starts after the idle time, covers the desktop" \
     '^screensaver: on \(idle 2 s\)$' \
     '^screen: corner 000000$' \
     '!PANIC'
 KEYS="a" KEYS_DONE='^screensaver: off' SCREEN="corner=" \
-    boot_until build/test-saver/litekernx.img "$saver_on_re" 20
+    boot_until build/test-saver-keylog/litekernx.img "$saver_on_re" 20
 check "screen saver: a key brings the desktop back, and is only a wake-up" \
     '^screensaver: off after [0-9]+ s: [1-9][0-9]* frames \([0-9]+ fps\), drawing took [0-9]+\.[0-9]% of the time$' \
     "^screen: corner $DESKTOP$" \

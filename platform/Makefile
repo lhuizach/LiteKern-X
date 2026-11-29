@@ -5,6 +5,8 @@
 #   wsl make -f platform/Makefile SELFTEST=wm LBUILD=build-linux/selftest-wm
 #                                           with one of the kernel's UI self-tests
 #                                           (wm, gfx, widgets) run before the desktop
+#   wsl make -f platform/Makefile KEYLOG=1  a test build that logs key presses,
+#                                           passwords too, in build-linux-keylog
 #
 # It's built 32-bit (-m32), like the EeePC's Linux will be: the kernel code
 # keeps its 32-bit addresses. The generated files (fonts, icons, cursors, the
@@ -17,7 +19,10 @@ MAKEFLAGS += -r      # no built-in rules: they'd guess at the .d files
 # libwlroots-dev and wayland-protocols; docs/DEBIAN-PLAN.md stage 2), built
 # apart. Without it none of it is built, as for Buildroot and the tests.
 WAYLAND ?= 0
-LBUILD ?= build-linux$(if $(filter 1,$(WAYLAND)),-wayland)
+# KEYLOG=1: for tests only, built apart. := so that only the command line sets
+# it, never a stray environment variable.
+KEYLOG := 0
+LBUILD ?= build-linux$(if $(filter 1,$(WAYLAND)),-wayland)$(if $(filter 1,$(KEYLOG)),-keylog)
 KBUILD ?= build
 SELFTEST ?=
 EXTRA_APPS ?=
@@ -27,6 +32,10 @@ CFLAGS := -m32 -std=gnu11 -O2 -g -Wall -Wextra -Werror -fno-strict-aliasing \
           -Iplatform/include -I. -I$(KBUILD)/gen -DLKX_LINUX \
           -D_FILE_OFFSET_BITS=64 -D_TIME_BITS=64   # 32-bit, but big files and inodes (Windows drives)
 LDFLAGS := -m32
+
+ifeq ($(KEYLOG),1)
+CFLAGS += -DLKX_LOG_KEYS
+endif
 
 ifeq ($(WAYLAND),1)
 CFLAGS += -DLKX_WAYLAND

@@ -11,7 +11,7 @@
 
 #define LOG_FG 0xc8d0dc     /* the console's usual text colour */
 
-/* --- key logging (the desktop and the Log app) ------------------------- */
+/* --- keys no window takes (and the Log app's) --------------------------- */
 
 static int console_key(const struct key_event *ev)
 {
@@ -29,6 +29,7 @@ void log_key(const struct key_event *ev)
 {
     if (console_key(ev) || !ev->pressed)
         return;
+#ifdef LKX_LOG_KEYS
     kprintf("kbd: key 0x%03x", ev->key);
     if (ev->ascii >= 0x20 && ev->ascii < 0x7f)
         kprintf(" '%c'", ev->ascii);
@@ -37,6 +38,7 @@ void log_key(const struct key_event *ev)
     if (ev->mods)
         kprintf(" mods 0x%x", ev->mods);
     kprintf("\n");
+#endif
 }
 
 /* --- Log: the boot log, in a window ------------------------------------- */

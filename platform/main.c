@@ -326,7 +326,7 @@ int main(int argc, char **argv)
     in.h = h;
     in.x = w / 2;
     in.y = h / 2;
-    kprintf("kbd: ready; key presses are logged (PgUp/PgDn/Home/End scroll the log)\n");
+    kprintf(KBD_READY_LINE);
     kprintf("mouse: ready; pointer starts at the centre, clicks logged\n");
     log_pointer(in.x, in.y, in.buttons, 1);
 #ifndef LKX_SELFTEST_GFX

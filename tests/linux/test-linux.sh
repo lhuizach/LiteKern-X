@@ -20,6 +20,8 @@ for t in wm gfx widgets; do
     make -s -f platform/Makefile SELFTEST=$t LBUILD=build-linux/selftest-$t >/dev/null || exit 1
 done
 make -s -f platform/Makefile KBUILD=build/test-saver LBUILD=build-linux/saver SCREENSAVER=2 >/dev/null || exit 1
+# The one build that logs key presses, for the keyboard layout test.
+make -s -f platform/Makefile KEYLOG=1 LBUILD=build-linux/keylog >/dev/null || exit 1
 
 mkdir -p build-linux/test
 cp build/litekernx.img build-linux/test/disk.img
@@ -143,7 +145,9 @@ check "the login screen: a wrong password, then the right one" \
     '^lock: wrong password for User \(1\)$' \
     '^users: User logged in$' \
     '^lock: logged in as User$' \
-    '!lock: logged in as Ann'
+    '!lock: logged in as Ann' \
+    '^kbd: ready \(PgUp' \
+    '!kbd: key|wm: key'
 
 run $SHELL_BIN build-linux/test/users.img "sleep:0.6 right sleep:0.3 ret sleep:2" --keyboard qwerty
 check "someone without a password logs straight in, with settings of their own to come" \
@@ -152,7 +156,7 @@ check "someone without a password logs straight in, with settings of their own t
     '!lock: password for Ann'
 
 # The AZERTY layout (the build's): the keys QEMU calls q, 1 and m type a, & and ,.
-run $SHELL_BIN build-linux/test/disk.img "sleep:0.3 q 1 m"
+run build-linux/keylog/lkx-shell build-linux/test/disk.img "sleep:0.3 q 1 m"
 check "the build's AZERTY layout" \
     '^kbd: layout azerty$' \
     "^kbd: key 0x010 'a'$" \
@@ -205,7 +209,22 @@ check "Settings: a style change is saved; a user added (SYS_USER_CHANGE, checked
     '^settings: saved$' \
     '^users: added Ann$' \
     '^user: settings: users add Ann: done$' \
-    '!refused|crashed|PANIC'
+    '!refused|crashed|PANIC' \
+    '!kbd: key|wm: key'
+# A user with a password, typed twice into Settings' boxes; then the same
+# presses with the Log window focused. Neither may reach the log.
+cp build/litekernx.img build-linux/test/password.img
+path; open_app 2; go 196 63; click; add sleep:0.8; go 201 548; click
+add sleep:0.5 shift-b o b ret sleep:0.3 s e c r e t ret sleep:0.3 s e c r e t ret sleep:1.5
+run $SHELL_BIN build-linux/test/password.img "$P" --keyboard qwerty
+check "a password typed in Settings leaves no keys in the log" \
+    '^users: added Bob, with a password$' \
+    '!kbd: key|wm: key'
+path; go $LOG_X $DOCK_Y; click; add sleep:1.2 s e c r e t ret home sleep:0.5
+run $SHELL_BIN build-linux/test/disk.img "$P" --keyboard qwerty
+check "keys typed into the Log window aren't logged" \
+    '^desktop: open Log$' \
+    '!kbd: key|wm: key'
 run $SHELL_BIN build-linux/test/settings.img "sleep:0.5"
 check "Settings' choices are kept across a restart" \
     '^settings: loaded( for User)?: light, ' \

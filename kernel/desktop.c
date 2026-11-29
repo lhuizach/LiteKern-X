@@ -1775,9 +1775,11 @@ static void log_event(const struct wm_event *ev)
     case WM_EVENT_CLICK:
         kprintf("wm: click (%d, %d)\n", ev->x, ev->y);
         break;
+#ifdef LKX_LOG_KEYS     /* test builds only: it may be a password's (kernel/apps.h) */
     case WM_EVENT_KEY:
         kprintf("wm: key 0x%03x\n", ev->key.key);
         break;
+#endif
     default:                    /* pointer moves are too many to log; clicks already are */
         break;
     }

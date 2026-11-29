@@ -38,7 +38,7 @@ Writing an image **erases the whole stick**. Double-check you've selected the US
 | 4 | `[boot]` lines | The per-phase times and `ready t=...`. These are the real boot-time numbers against the budget in `docs/BOOT-BUDGET.md`. | §2, boot budget |
 | 5 | `pci ...` lines | Intel `8086:27xx` devices (945GSE/ICH7) and the Atheros Ethernet. This is the real device list. | §3 |
 | 6 | `dev ...` lines | `fb0`, `kbd0` and `mouse0` **bound**. `com1 ... FAILED (ENODEV)` is **correct**: the EeePC has no serial port. | §4, §6 |
-| 7 | Type some letters, Shift+letters and Caps Lock | A `kbd: key ...` line per key | §6.2 |
+| 7 | Type some letters, Shift+letters and Caps Lock | A `kbd: key ...` line per key. Only a key-logging test build shows them (`docs/DEVELOPING.md`, Logs); never type a real password on one | §6.2 |
 | 8 | Move on the touchpad and press both buttons | `mouse: (x, y) buttons L--` / `--R` lines. Tapping may not click in this basic mode, so use the physical buttons. | §6.3 |
 | 9 | Optional: time from power-on to the ASUS logo disappearing | A stopwatch reading of BIOS POST, just for reference. It's excluded from the budget. | Boot budget |
 

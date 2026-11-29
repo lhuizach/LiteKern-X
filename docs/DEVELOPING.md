@@ -41,10 +41,12 @@ There's a second dev VM, `LiteKern X`, in your Windows VirtualBox, with the same
 The VM's log (COM1) goes to `build/vbox/serial.log`. To run a self-test image instead, or type into the VM during a test:
 ```
 wsl IMAGE=build/test-user/litekernx.img "WAIT_FOR=^selftest: user" bash vm/vbox.sh test
-wsl "WAIT_FOR=^kbd: ready" "TYPE=Hi!" "TYPED=kbd: key 0x002 .!." bash vm/vbox.sh test
+wsl make BUILD=build/test-keylog FAT_MB=64 EXTRA_CFLAGS=-DLKX_LOG_KEYS build/test-keylog/litekernx.img
+wsl IMAGE=build/test-keylog/litekernx.img "WAIT_FOR=^kbd: ready" "TYPE=Hi!" "TYPED=kbd: key 0x002 .!." bash vm/vbox.sh test
 ```
 
 ## Logs, screenshots and recordings
+- **Key presses aren't logged**: the log is open to every user in the Log app, and passwords are typed. For keyboard checks, a test build logs them, passwords included: `EXTRA_CFLAGS=-DLKX_LOG_KEYS` with its own `BUILD=` folder, or on Linux `make -f platform/Makefile KEYLOG=1`. Never give anyone one to use.
 - In QEMU, the log (COM1) goes to the terminal and to `build/serial.log`. On the Eee PC, which has no serial port, the **Log** app shows it. **VM timings don't count toward the [boot budget](BOOT-BUDGET.md).**
 - [`tests/lib/drive.py`](../tests/lib/drive.py) drives a headless QEMU from a little script (move the pointer, click, type, take screenshots, record MP4s). The README's screenshots were made with it.
 

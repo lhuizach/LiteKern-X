@@ -31,8 +31,19 @@ void apps_init(void);
 /* Add one (kernel/lkx.c). 0, or -ENOMEM when the list is full. */
 int apps_add(const struct app *a);
 
-/* Log a key press ("kbd: key ..."). PgUp/PgDn/Home/End scroll the log
- * instead (on the EeePC: Fn + arrows). */
+/* PgUp/PgDn/Home/End scroll the log (on the EeePC: Fn + arrows). Nothing
+ * typed is logged: the Log app shows the log to every user (on Linux the
+ * journal keeps it too), and passwords are typed here. Only test builds
+ * (-DLKX_LOG_KEYS; platform/Makefile KEYLOG=1) log each other key press, as
+ * "kbd: key ...". */
 void log_key(const struct key_event *ev);
+
+/* The input loops' start-up line, which says so when key presses are logged. */
+#ifdef LKX_LOG_KEYS
+#define KBD_READY_LINE "kbd: ready; TEST BUILD: key presses are logged, passwords too " \
+                       "(PgUp/PgDn/Home/End scroll the log)\n"
+#else
+#define KBD_READY_LINE "kbd: ready (PgUp/PgDn/Home/End scroll the log)\n"
+#endif
 
 #endif

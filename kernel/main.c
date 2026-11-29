@@ -91,8 +91,9 @@ static const struct boot_info *keep_boot_info(uint32_t magic, const struct boot_
 }
 
 /* After boot: interrupts on, sleep until an IRQ, and pass input to the
- * desktop or the open app. Input is logged too, so the keyboard and
- * touchpad can still be checked on real hardware (in the Log app). */
+ * desktop or the open app. The pointer is logged too, so the touchpad can
+ * still be checked on real hardware (in the Log app); keys only in test
+ * builds (kernel/apps.h). */
 #define MOUSE_LOG_MS 100    /* movement is logged at most this often */
 
 /* Clicks go on screen; plain movement goes to serial only (the tests read it
@@ -246,7 +247,7 @@ static void __attribute__((noreturn)) idle(const struct boot_info *bi)
     in.y = in.h / 2;
 
     if (in.kbd && in.kbd->state == DEVICE_BOUND)
-        kprintf("kbd: ready; key presses are logged (PgUp/PgDn/Home/End scroll the log)\n");
+        kprintf(KBD_READY_LINE);
     if (in.mouse && in.mouse->state == DEVICE_BOUND) {
         kprintf("mouse: ready; pointer starts at the centre, clicks logged\n");
         log_pointer(in.x, in.y, in.buttons, 1);
