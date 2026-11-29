@@ -120,9 +120,44 @@ int wallpaper_init(const char *name)
     return err;
 }
 
+#ifdef LKX_LINUX
+/* Unpacked rows, enlarged to fill dst, the middle kept. Each screen pixel is
+ * mixed from the four of the picture's around it (in 256ths), so edges stay
+ * smooth: wallpaper_scale_cover() would only repeat pixels when enlarging. */
+static void enlarge_cover(const uint8_t *raw, int w, int h, struct gfx_surface *dst)
+{
+    int dw = dst->w, dh = dst->h, sw = w, sh = h;
+    if ((int64_t)w * dh > (int64_t)h * dw)
+        sw = (int)((int64_t)h * dw / dh);
+    else
+        sh = (int)((int64_t)w * dh / dw);
+    int stride = 1 + 3 * w, sx0 = (w - sw) / 2, sy0 = (h - sh) / 2;
+    for (int y = 0; y < dh; y++) {
+        int fy = sy0 * 256 + (int)((int64_t)(2 * y + 1) * sh * 128 / dh) - 128;
+        fy = fy < 0 ? 0 : fy > (h - 1) * 256 ? (h - 1) * 256 : fy;
+        int ay = fy & 255;
+        const uint8_t *top = raw + (fy >> 8) * stride + 1;
+        const uint8_t *low = ay ? top + stride : top;
+        for (int x = 0; x < dw; x++) {
+            int fx = sx0 * 256 + (int)((int64_t)(2 * x + 1) * sw * 128 / dw) - 128;
+            fx = fx < 0 ? 0 : fx > (w - 1) * 256 ? (w - 1) * 256 : fx;
+            int ax = fx & 255, a = (fx >> 8) * 3, b = ax ? a + 3 : a;
+            uint32_t out = 0;
+            for (int c = 0; c < 3; c++) {
+                int upper = top[a + c] * (256 - ax) + top[b + c] * ax;
+                int lower = low[a + c] * (256 - ax) + low[b + c] * ax;
+                out = out << 8 | (uint32_t)((upper * (256 - ay) + lower * ay + 32768) >> 16);
+            }
+            dst->px[y * dst->stride + x] = out;
+        }
+    }
+}
+#endif
+
 /* A preset (wallpapers/<name>.lkxw, or "<name>-light" in the light style
  * where there is one) drawn into dst: centred, the edge colours filling
- * whatever it doesn't cover (a smaller dst shows its middle). */
+ * whatever it doesn't cover (a smaller dst shows its middle). On Linux, a
+ * picture too small for dst is enlarged to fill it instead. */
 static int draw_preset(const char *name, struct gfx_surface *dst, struct header *hd)
 {
     uint32_t raw, raw_bytes;
@@ -138,6 +173,13 @@ static int draw_preset(const char *name, struct gfx_surface *dst, struct header 
         err = unpack(name, hd, &raw, &raw_bytes);
     if (err)
         return err;
+#ifdef LKX_LINUX
+    if (dst->w > hd->w || dst->h > hd->h) {
+        enlarge_cover((const uint8_t *)raw, hd->w, hd->h, dst);
+        free_frames(raw, raw_bytes);
+        return 0;
+    }
+#endif
     int ox = (dst->w - hd->w) / 2, oy = (dst->h - hd->h) / 2;
     gfx_fill_rect(dst, 0, 0, dst->w, oy, hd->top);
     gfx_fill_rect(dst, 0, oy + hd->h, dst->w, dst->h - oy - hd->h, hd->bottom);

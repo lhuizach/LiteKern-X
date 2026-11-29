@@ -312,7 +312,9 @@ Limits:
 - If the shell can't stay running (4 starts in a minute), Debian's login appears on the screen.
 - Getting back into Debian: hold Shift or tap Esc for the GRUB menu, or use SSH where it's set up. The script's header says how to undo it.
 
-Tested in the VM: restart from outside, Restart and Shut Down from LiteKern X's menu, a start from off, and a deliberately broken start (the login appeared). Not tried: the GRUB menu keys, a shell that crashes after running for a while, UEFI, real hardware. `tests/linux/test-linux.sh` wasn't run after this change.
+Tested in the VM: restart from outside, Restart and Shut Down from LiteKern X's menu, a start from off, and a deliberately broken start (the login appeared). Not tried: the GRUB menu keys, a shell that crashes after running for a while, UEFI, real hardware. `tests/linux/test-linux.sh` on Debian (run later that day): 24 pass, and problem 6 still fails.
+
+On a screen bigger than the 1024x600 wallpapers, the Linux builds now enlarge them to fill it (they were centred, with flat bars around). At 1280x800 about 6% of the width is cut off.
 
 ## Progress
 

@@ -5,8 +5,9 @@
  * an optional <name>-light used by the light style. The one shown is
  * unpacked into a buffer the size of the screen: drawn 1:1 and centred, any
  * space around it (the VMs' 1024x768) filled with its edge colours
- * (docs/ASSET-PROMPTS.md §8). Without one, the theme's plain desktop colour
- * is used. */
+ * (docs/ASSET-PROMPTS.md §8). The Linux builds instead enlarge it to fill a
+ * bigger screen, cutting off what doesn't fit its shape. Without one, the
+ * theme's plain desktop colour is used. */
 #ifndef LKX_WALLPAPER_H
 #define LKX_WALLPAPER_H
 
