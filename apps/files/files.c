@@ -620,7 +620,8 @@ static void install_text(void)
     if (deb.state == K86_DEB_CHECKING)
         add_text("Checking the package" TEXT_ELLIPSIS);
     else if (deb.state == K86_DEB_INSTALLING)
-        add_text("Installing" TEXT_ELLIPSIS " This can take a few minutes. Don't turn the computer off.");
+        add_text("Installing" TEXT_ELLIPSIS " This can take a long time on a USB stick. "
+                 "Don't turn the computer off.");
     else if (deb.state == K86_DEB_READY) {
         if (deb.replaces)
             add_text("This replaces the version that's installed.\n");
@@ -669,7 +670,8 @@ static void install_text(void)
 static void install_busy(void)
 {
     k86_busy(deb.state == K86_DEB_CHECKING ? "Checking the package" TEXT_ELLIPSIS
-             : deb.state == K86_DEB_INSTALLING ? "Installing. Don't turn it off." : 0);
+             : deb.state != K86_DEB_INSTALLING ? 0
+             : deb.progress[0] ? deb.progress : "Installing" TEXT_ELLIPSIS);
 }
 
 static void draw_install(void)
@@ -718,8 +720,11 @@ static void install_tick(void)
     deb_call(K86_DEB_STATUS);
     if (deb.state != K86_DEB_CHECKING && deb.state != K86_DEB_INSTALLING)
         k86_timer_set(0);
-    if (deb.state == was.state && !strcmp(deb.message, was.message))
+    if (deb.state == was.state && !strcmp(deb.message, was.message)) {
+        if (strcmp(deb.progress, was.progress))
+            install_busy();                 /* only the loader's line */
         return;
+    }
     k86_logf("files: package state %d", deb.state);
     install_busy();
     view_top = 0;

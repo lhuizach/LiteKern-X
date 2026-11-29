@@ -35,6 +35,8 @@
 #define DIR_WORK    "/var/lib/lkx-install"
 #define THE_DEB     DIR_WORK "/package.deb"
 #define THE_OUTPUT  DIR_WORK "/output"      /* of the command running or last run */
+#define THE_STATUS  DIR_WORK "/status"      /* apt's own account of how far it is */
+#define STATUS_FD   3                       /* the installation writes it there */
 #define SIZE_MAX_   (200u * 1024 * 1024)
 #define CHECK_MS    60000                   /* a step of the check longer than this is stuck */
 #define ARCH        "i386"                  /* what this build is (stage 5: ask dpkg) */
@@ -93,19 +95,67 @@ static void failed_with_output(const char *what)
     failed(message);
 }
 
+/* How far the installation is, from the last line apt wrote to its status
+ * file ("dlstatus:1:40.0:...", "pmstatus:name:45.4:..."), and how long it has
+ * been going: the percentage can stand still for a long while. */
+static void read_progress(char *out, size_t max)
+{
+    char tail[1024];
+    const char *what = "Starting";
+    int percent = -1;
+    int fd = open(THE_STATUS, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd >= 0) {
+        off_t end = lseek(fd, 0, SEEK_END);
+        off_t from = end > (off_t)sizeof(tail) - 1 ? end - ((off_t)sizeof(tail) - 1) : 0;
+        ssize_t n = pread(fd, tail, sizeof(tail) - 1, from);
+        close(fd);
+        tail[n > 0 ? n : 0] = 0;
+        char *last = strrchr(tail, '\n');
+        if (last)
+            *last = 0;                      /* and what's after it: half a line */
+        for (char *l = last ? tail : 0; l;) {
+            char *next = strchr(l, '\n');
+            int downloading = !strncmp(l, "dlstatus:", 9);
+            if (downloading || !strncmp(l, "pmstatus:", 9)) {
+                char *number = strchr(l + 9, ':');
+                long value = number ? strtol(number + 1, 0, 10) : -1;
+                if (value >= 0 && value <= 100) {
+                    what = downloading ? "Downloading" : "Installing";
+                    percent = (int)value;
+                }
+            }
+            l = next ? next + 1 : 0;
+        }
+    }
+    unsigned minutes = (uptime_ms() - started) / 60000;
+    if (percent < 0)
+        snprintf(out, max, "%s, %u min", what, minutes);
+    else
+        snprintf(out, max, "%s %d%%, %u min", what, percent, minutes);
+}
+
 /* Start argv with its output in THE_OUTPUT. 0, or -1. */
 static int run(char *const argv[])
 {
     int out = open(THE_OUTPUT, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (out < 0)
         return -1;
+    int status = open(THE_STATUS, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0600);
+    if (status < 0) {
+        close(out);
+        return -1;
+    }
     running = fork();
     if (!running) {
         int null = open("/dev/null", O_RDWR);
         if (null < 0 || dup2(null, 0) < 0 || dup2(out, 1) < 0 || dup2(out, 2) < 0)
             _exit(126);
+        /* The status file at STATUS_FD, kept across execv (dup2 onto itself
+         * wouldn't clear close-on-exec). */
+        if (status == STATUS_FD ? fcntl(status, F_SETFD, 0) : dup2(status, STATUS_FD) < 0)
+            _exit(126);
         long top = sysconf(_SC_OPEN_MAX);
-        for (int fd = 3; fd < (top > 0 && top < 4096 ? top : 4096); fd++)
+        for (int fd = STATUS_FD + 1; fd < (top > 0 && top < 4096 ? top : 4096); fd++)
             close(fd);                      /* the disk image above all */
         setsid();
         sigset_t none;
@@ -124,6 +174,7 @@ static int run(char *const argv[])
         _exit(127);
     }
     close(out);
+    close(status);
     started = uptime_ms();
     return running < 0 ? -1 : 0;
 }
@@ -137,6 +188,7 @@ static void start_step(enum step s)
                              "install", THE_DEB, 0 };
     static char *install[] = { "/usr/bin/apt-get", "--yes", "--quiet", "--no-remove", "-o",
                                "Dpkg::Options::=--force-confold", "-o", "DPkg::Lock::Timeout=0",
+                               "-o", "APT::Status-Fd=3",       /* STATUS_FD */
                                "install", THE_DEB, 0 };
     step = s;
     if (run(s == STEP_FIELDS ? fields : s == STEP_SIMULATE ? simulate : s == STEP_SIZES ? sizes : install))
@@ -410,6 +462,8 @@ int debinstall_call(struct k86_deb *d)
     memset(&out, 0, sizeof(out));
     if (theirs)
         out = now;
+    if (theirs && step == STEP_INSTALL)
+        read_progress(out.progress, sizeof(out.progress));
     out.admin = who && who->admin;
     out.has_password = who && who->has_password;
     if (err == -EBUSY)

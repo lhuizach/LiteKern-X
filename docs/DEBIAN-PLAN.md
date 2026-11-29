@@ -458,6 +458,17 @@ Tested: in a temporary VM, a wired address from DHCP, the DNS server set, the cl
 
 **On the Eee PC the owner then flashed this image and Wi-Fi connected** (reported by the owner, 29 Nov). Not reported yet: whether it reconnects after a restart, and whether the AZERTY keys are all right.
 
+Third finding: **installing was very slow** (Pragha was still going after the screen saver started, and the owner stopped it to flash again; nothing showed how far it was). Two changes:
+
+- **Progress:** apt reports its state to a file (`APT::Status-Fd`), and the loader in Files shows "Downloading 40%, 2 min" or "Installing 65%, 6 min" (the minutes since it began). The percentage can stand still for long stretches.
+- **Speed, on the USB image only:** dpkg's `force-unsafe-io`. In the VM, on a copy of the image behind a disk slowed by 20 ms on each write and flush, installing 1500 small files took 53 and 55 s normally, 8 and 6 s with it. The gain on a real stick isn't measured. Power lost during an installation is likelier to break the system.
+
+Fourth finding: a long black screen between GRUB and the boot screen. **GRUB now shows the logo** (`bootsplash/grub-logo.png`, drawn by `tools/make-grub-logo.py`) while it loads Linux, and keeps its screen mode for Linux. The boot screen's installer sets this up, so a Debian set up with it gets it too. The picture is 1024x600, stretched to GRUB's mode: right where the screen scales that to its whole panel. In a temporary VM the logo showed from about 8 to 18 s, then **about 5 s of black** remained until the spinner, with the desktop at 30 s. The VM chose 1024x768 and showed the logo tall.
+
+The image was updated in place again. Tested: that startup; on a copy of the image, hidden and with no network, a slow test package installed through Files, showing "Installing 60%". Not tested: the "Downloading" line, a minute count above 0, and all of this on the Eee PC. `tests/linux/test-linux.sh` wasn't run.
+
+**On the Eee PC with that image** (reported by the owner, 29 Nov): Pragha installed and works. Progress showed 44% after 5 minutes; the total time wasn't reported, and no earlier install finished there to compare with.
+
 Still to check on the Eee PC: Wi-Fi after a restart, startup time, screen, touchpad, settings kept across a restart, speed and memory, battery, brightness.
 
 ## Progress

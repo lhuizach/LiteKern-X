@@ -121,6 +121,12 @@ ExecStartPre=-/usr/bin/busybox killall wpa_supplicant udhcpc
 EOF
 inside systemctl mask wpa_supplicant.service
 
+# Installing on a USB stick is very slow while dpkg waits for each file to reach
+# it. This stops the waiting (about 7 times faster on a slowed disk in a VM).
+# The price: power lost or the computer forced off during an installation is
+# likelier to leave the system broken.
+echo force-unsafe-io > "$root/etc/dpkg/dpkg.cfg.d/litekernx-usb"
+
 # No password is set for anyone. So that a failed start can be looked into,
 # Debian's console (shown only then) signs in by itself. Test image only.
 install -d "$root/etc/systemd/system/getty@tty1.service.d"

@@ -275,6 +275,7 @@ struct k86_deb {
     char package[64], version[48], arch[16], summary[128];
     char changes[384];          /* their names, as many as fit */
     char message[160];
+    char progress[48];          /* installing: "Downloading 40%, 2 min"; else "" */
 };
 
 #define K86_BATTERY_DISCHARGING 0
