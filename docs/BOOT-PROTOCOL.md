@@ -39,7 +39,7 @@ Stage 2 runs these steps in order:
 | 4 | `version` | `1` |
 | 8 | `load_addr` | Must be ≥ `0x100000` |
 | 12 | `entry` | Must satisfy `load_addr ≤ entry < load_addr + file_size` |
-| 16 | `file_size` | Bytes in the image, header included. Must be ≤ 448 KiB, the size of the bounce buffer. |
+| 16 | `file_size` | Bytes in the image, header included. Must be ≤ 448 KiB, the size of the bounce buffer (`KERNEL_MAX_SECTORS` in `boot/bootinfo.inc`; the build fails if the kernel is bigger). |
 | 20 | `mem_end` | End of the kernel in memory. Must be ≥ `load_addr + file_size` and ≤ 16 MiB. Everything between the end of the file and `mem_end` gets zeroed (the bss). |
 
 **Video mode:** stage 2 walks the VBE mode list once. It only accepts 32 bpp, direct-colour modes with a linear framebuffer. Its preferences are 1024×600 (the EeePC panel), then 1024×768, then 800×600, and it stops walking at the first 1024×600 it finds. QEMU has no 1024×600 mode, so the VM runs at 1024×768.

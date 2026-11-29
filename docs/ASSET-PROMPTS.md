@@ -194,7 +194,7 @@ App icons are **48×48 RGBA PNGs**, like the cursors, and are converted at build
 - **Soft edges are fine:** half-transparent pixels along curves are anti-aliasing and are kept.
 - **Colours:** the GNOME palette. Blues `#62a0ea` `#3584e4` `#1c71d8`, greens `#57e389` `#2ec27e`, yellows `#f8e45c` `#f6d32d`, oranges `#ffa348` `#ff7800`, reds `#ed333b` `#c01c28`, purples `#c061cb` `#9141ac`, browns `#cdab8f` `#986a44`, light greys `#deddda` `#c0bfbc`, dark greys `#5e5c64` `#3d3846` `#241f31`.
 - **Must read on the desktop background** (`#202634`, dark slate), at 100% zoom.
-- **Registered in `assets/icons.json`:** `"<name>": "<name>.png"`. The build fails if a listed file is missing or isn't 48×48.
+- **Registered in `assets/icons.json`:** `"<name>": "<name>.png"`. The build fails if a listed file is missing or isn't 48×48. An icon for an app only the Linux build has goes under `"linux_icons"`, which keeps it out of the size-limited bare-metal kernel.
 
 ### 4.2 Prompt for an image AI or a pixel editor
 ```text

@@ -15,6 +15,9 @@ VBE_MODE_ENTRY_SIZE equ 12
 VBE_OEM_MAX         equ 48
 KERNEL_MAGIC        equ 'LKXK'
 KERNEL_VERSION      equ 1
+; The largest kernel image stage 2 loads: its bounce buffer, 0x10000-0x7FFFF
+; (448 KiB). The Makefile reads this line and fails a build that's bigger.
+KERNEL_MAX_SECTORS  equ 896
 
 ; bi.flags
 BI_FLAG_FB              equ 1 << 0  ; framebuffer fields valid

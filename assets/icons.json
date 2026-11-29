@@ -8,7 +8,9 @@
     "calculator": "calculator.png",
     "blocksmith": "blocksmith.png",
     "browser": "browser.png",
-    "probe": "probe.png",
+    "probe": "probe.png"
+  },
+  "linux_icons": {
     "terminal": "terminal.png",
     "editor": "editor.png"
   }

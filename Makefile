@@ -206,13 +206,21 @@ ifeq ($(strip $(KERNEL)),stub)
 $(BUILD)/kernel.bin: tests/boot/kernel-stub.asm boot/bootinfo.inc | $(BUILD)
 	$(NASM) -o $@ $<
 else
+# The largest kernel stage 2 loads (boot/bootinfo.inc).
+KERNEL_MAX_BYTES := $(shell awk '$$1 == "KERNEL_MAX_SECTORS" && $$2 == "equ" { print $$3 * 512 }' boot/bootinfo.inc)
+
 # Flat binary for stage 2. The header's file_size (offset 16) must match the
-# file exactly, or stage 2 would read past the end of the image.
-$(BUILD)/kernel.bin: $(BUILD)/kernel.elf
+# file exactly, or stage 2 would read past the end of the image; and it must
+# fit stage 2's limit, or it won't boot ("LKX stage2: kernel too big").
+$(BUILD)/kernel.bin: $(BUILD)/kernel.elf boot/bootinfo.inc
 	$(OBJCOPY) -O binary $< $@
 	@size=$$(stat -c %s $@); hdr=$$(od -An -t u4 -j 16 -N 4 $@ | tr -d ' '); \
 	if [ "$$size" -ne "$$hdr" ]; then \
 		echo "error: kernel.bin is $$size bytes but its header says $$hdr"; rm -f $@; exit 1; \
+	fi; \
+	if [ "$$size" -gt "$(KERNEL_MAX_BYTES)" ]; then \
+		echo "error: kernel.bin is $$size bytes, over stage 2's limit of $(KERNEL_MAX_BYTES) (KERNEL_MAX_SECTORS in boot/bootinfo.inc)."; \
+		echo "Make it smaller: large data can go in the ramdisk (tools/mkramdisk.py)."; rm -f $@; exit 1; \
 	fi
 endif
 

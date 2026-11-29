@@ -20,7 +20,6 @@ COM1            equ 0x3f8
 READ_TRIES      equ 3
 BOUNCE_SEG      equ 0x1000          ; kernel is read to 0x10000 ...
 BOUNCE_LIMIT    equ 0x80000         ; ... and must fit below here (448 KiB)
-KERNEL_MAX_SECTORS equ (BOUNCE_LIMIT - BOUNCE_SEG * 16) / 512
 KERNEL_MEM_LIMIT equ 0x1000000     ; kernel (incl. bss) must end below 16 MiB
 READ_CHUNK      equ 64             ; sectors per read: 32 KiB never crosses a 64 KiB boundary
 VBE_INFO        equ 0x3000          ; 512-byte VBE controller info scratch
@@ -30,6 +29,7 @@ VBE_MODE_INFO   equ 0x3200          ; 256-byte VBE mode info scratch
     times -(bi_size != 160) db 0
     times -(vme_size != VBE_MODE_ENTRY_SIZE) db 0
     times -(kh_size != 24) db 0
+    times -(KERNEL_MAX_SECTORS * 512 != BOUNCE_LIMIT - BOUNCE_SEG * 16) db 0
 
     dd 'LKX2'                       ; stage 1 checks this, then jumps to entry
 
