@@ -12,6 +12,15 @@ if [ "${1:-}" != inside ]; then
     exec unshare -m -p -f --mount-proc sh "$0" inside
 fi
 
+# The test installs packages: onto layers over Debian's folders, kept in memory
+# and gone when this ends.
+mount -t tmpfs t /mnt
+for d in usr etc var; do
+    mkdir -p "/mnt/$d/changes" "/mnt/$d/work"
+    mount -t overlay -o "lowerdir=/$d,upperdir=/mnt/$d/changes,workdir=/mnt/$d/work" overlay "/$d"
+done
+mount -t tmpfs -o mode=700 t /var/lib/lkx-install 2>/dev/null ||
+    { mkdir -m 700 -p /var/lib/lkx-install; mount -t tmpfs -o mode=700 t /var/lib/lkx-install; }
 mount -t tmpfs -o mode=755 t /var/lib/lkx
 mkdir -p /run/lkx
 mount -t tmpfs -o mode=755 t /run/lkx
@@ -24,6 +33,12 @@ mkdir -p /var/lib/lkx/home/lkx1
 echo 'a file of the user' > /var/lib/lkx/home/lkx1/hello.txt
 ln -s /etc/shadow /var/lib/lkx/home/lkx1/a-link
 echo '[ "$(id -u)" -ge 2000000000 ] && exit 42; exit 1' > /var/lib/lkx/home/lkx1/whoami
+for p in one two three; do
+    mkdir -p "/srv/$p/DEBIAN" "/srv/$p/usr/share/lkx-test-$p"
+    printf 'Package: lkx-test-%s\nVersion: 1.0\nArchitecture: all\nMaintainer: LiteKern X tests <test@localhost>\nDescription: A LiteKern X test package\n' "$p" > "/srv/$p/DEBIAN/control"
+    echo test > "/srv/$p/usr/share/lkx-test-$p/file"
+    dpkg-deb --root-owner-group -b "/srv/$p" "/var/lib/lkx/home/lkx1/$p.deb" >/dev/null
+done
 chown -R 2000000000:2000000000 /var/lib/lkx/home/lkx1
 chmod 755 /var/lib/lkx/home
 chmod 700 /var/lib/lkx/home/lkx1
@@ -39,6 +54,19 @@ else
     result=1
 fi
 kill "$bystander" 2>/dev/null || true
+
+check() {       # what, then the command that must succeed
+    what=$1; shift
+    if "$@"; then echo "pass $what"; else echo "FAIL $what"; result=1; fi
+}
+record=/var/lib/lkx-install/password
+check "the record is root's alone" test "$(stat -c '%u %a' $record)" = "0 600"
+check "the password isn't in it, or in the log" sh -c "! grep -q first-choice $record /srv/log"
+check "the packages went in (on the test's layer)" dpkg-query -W lkx-test-one lkx-test-two >/dev/null
+
+echo 'rubbish' > "$record"
+timeout 40 /srv/lkx-root --user nobody -- /srv/rootprobe damaged 2>>/srv/log || result=1
+check "and the spoilt record is left as it was" test "$(cat $record)" = rubbish
 [ "$result" = 0 ] || sed 's/^/  log: /' /srv/log
 echo "result: $result"
 exit "$result"

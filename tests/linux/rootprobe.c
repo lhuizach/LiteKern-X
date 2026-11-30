@@ -6,6 +6,7 @@
 #include "platform/rootlink.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -67,8 +68,84 @@ static int files(int kind, const char *path, const char *name, char *data, int m
     return first;
 }
 
+/* --- installing ------------------------------------------------------------------------------ */
+
+static struct k86_deb deb;
+
+static int deb_call(int op, const char *file, const char *password, int admin)
+{
+    deb.op = op;
+    snprintf(deb.path, sizeof(deb.path), "/");
+    snprintf(deb.name, sizeof(deb.name), "%s", file);
+    snprintf(deb.password, sizeof(deb.password), "%s", password);
+    return rootlink_deb("User", admin, &deb);
+}
+
+/* Waits while it's being checked or installed. */
+static void settle(void)
+{
+    for (int i = 0; i < 600 && (deb.state == K86_DEB_CHECKING || deb.state == K86_DEB_INSTALLING); i++) {
+        usleep(100000);
+        deb_call(K86_DEB_STATUS, "", "", 1);
+    }
+}
+
+static void opened(const char *file)
+{
+    memset(&deb, 0, sizeof(deb));
+    deb_call(K86_DEB_OPEN, file, "", 1);
+    settle();
+}
+
+static void install_checks(void)
+{
+    opened("a-link");
+    check("no package through a link", deb.state == K86_DEB_FAILED);
+    opened("hello.txt");
+    check("nothing but a .deb is opened", deb.state == K86_DEB_FAILED);
+    opened("one.deb");
+    check("a package is checked", deb.state == K86_DEB_READY && !strcmp(deb.package, "lkx-test-one"));
+    check("the first install chooses the password", deb.install_password == K86_DEB_PASSWORD_NEW);
+    check("not a short one",
+          deb_call(K86_DEB_INSTALL, "", "abc", 1) == -EACCES && deb.state == K86_DEB_READY &&
+          deb.install_password == K86_DEB_PASSWORD_NEW);
+    check("not for someone who says they're no admin",
+          deb_call(K86_DEB_INSTALL, "", "first-choice-1", 0) == -EPERM && deb.state == K86_DEB_READY);
+    int err = deb_call(K86_DEB_INSTALL, "", "first-choice-1", 1);
+    check("it installs", !err && deb.install_password == K86_DEB_PASSWORD_SET);
+    settle();
+    check("and says when it's done", deb.state == K86_DEB_DONE);
+    check("the password doesn't come back", !deb.password[0]);
+    check("the record can't be read", open("/var/lib/lkx-install/password", O_RDONLY) < 0 && errno == EACCES);
+
+    opened("two.deb");
+    check("the next one wants that password",
+          deb.state == K86_DEB_READY && deb.install_password == K86_DEB_PASSWORD_SET);
+    check("another is refused",
+          deb_call(K86_DEB_INSTALL, "", "second-choice-2", 1) == -EACCES && deb.state == K86_DEB_READY);
+    check("so is none", deb_call(K86_DEB_INSTALL, "", "", 1) == -EACCES && deb.state == K86_DEB_READY);
+    err = deb_call(K86_DEB_INSTALL, "", "first-choice-1", 1);
+    settle();
+    check("the right one still works", !err && deb.state == K86_DEB_DONE);
+    check("an operation it doesn't know is refused", deb_call(99, "", "", 1) == -EINVAL);
+    check("no installation is left running", !rootlink_installing());
+}
+
+/* With a spoilt record: nothing installs, and no new password is taken. */
+static void damaged_checks(void)
+{
+    opened("three.deb");
+    check("a damaged record is noticed", deb.state == K86_DEB_READY && !deb.has_password);
+    check("and nothing installs",
+          deb_call(K86_DEB_INSTALL, "", "a-new-choice-3", 1) == -EPERM && deb.state == K86_DEB_READY);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "damaged")) {
+        damaged_checks();
+        return fails != 0;
+    }
     pid_t roots = argc > 1 ? atoi(argv[1]) : 0;
     check("this program isn't root", getuid() != 0 && rootlink_active());
 
@@ -139,5 +216,6 @@ int main(int argc, char **argv)
     check("an unknown request gets no answer", rootlink_ask(&q, 0, 0, &a, 0) != 0);
     ssize_t n = send(atoi(getenv(ROOTLINK_ENV)), "rubbish", 7, 0);
     check("and after rubbish it still answers", n == 7 && !linuxuser_prepare("User", &u));
+    install_checks();
     return fails != 0;
 }

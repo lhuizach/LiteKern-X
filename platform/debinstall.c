@@ -10,17 +10,26 @@
  *   - apt runs with no input, an environment of its own and none of the
  *     shell's open files
  * A package's setup scripts still run as root: installing one is trusting it
- * with everything, and the screen says so. */
+ * with everything, and the screen says so.
+ *
+ * With an unprivileged shell this runs in lkx-root (platform/rootlink.h). The
+ * password is then lkx-root's own install password (platform/rootpass.h),
+ * chosen the first time; who is asking, and whether they're an admin, is the
+ * shell's word, so only the password counts. */
 #ifdef LKX_WAYLAND
 
 #define _GNU_SOURCE
 #include "platform/debinstall.h"
 #include "platform/linuxfiles.h"
-#include "kernel/lockscreen.h"
+#include "platform/rootlink.h"
+#include "platform/rootpass.h"
 #include "kernel/printk.h"
-#include "kernel/storage.h"
 #include "kernel/timing.h"
 #include "kernel/users.h"
+#ifndef LKX_ROOT_PROGRAM
+#include "kernel/lockscreen.h"
+#include "kernel/storage.h"
+#endif
 
 #include <errno.h>
 #include <fcntl.h>
@@ -50,6 +59,12 @@ static uint32_t started;
 static char owner[USER_NAME_MAX];           /* who opened it */
 static int fails;
 static uint32_t wait_until;
+
+/* Who is asking. */
+struct asker {
+    char name[USER_NAME_MAX];
+    int admin, has_password, locked;
+};
 
 /* Text from a package or from apt, as it can be shown: plain ASCII. */
 static void plain(char *out, size_t max, const char *in)
@@ -277,7 +292,7 @@ static void read_sizes(void)
 
 void debinstall_poll(void)
 {
-    if (step == STEP_NONE)
+    if (step == STEP_NONE)                  /* always, in a shell lkx-root does it for */
         return;
     int status;
     pid_t got = waitpid(running, &status, WNOHANG);
@@ -345,6 +360,10 @@ void debinstall_poll(void)
 
 int debinstall_installing(void)
 {
+#ifndef LKX_ROOT_PROGRAM
+    if (rootlink_active())
+        return rootlink_installing();
+#endif
     return step == STEP_INSTALL;
 }
 
@@ -363,7 +382,7 @@ static void forget(void)
     owner[0] = 0;
 }
 
-static int open_deb(const struct user *who, const struct k86_deb *d)
+static int open_deb(const struct asker *who, const struct k86_deb *d)
 {
     if (step == STEP_INSTALL)
         return -EBUSY;
@@ -373,7 +392,7 @@ static int open_deb(const struct user *who, const struct k86_deb *d)
     snprintf(name, sizeof(name), "%.*s", (int)sizeof(name) - 1, d->name);
     snprintf(owner, sizeof(owner), "%s", who->name);
     size_t n = strlen(name);
-    if (d->vol != storage_count() || n < 5 || strcasecmp(name + n - 4, ".deb")) {
+    if (n < 5 || strcasecmp(name + n - 4, ".deb")) {
         failed("Only a .deb file in your Linux files can be installed.");
         return -EINVAL;
     }
@@ -397,23 +416,44 @@ static int open_deb(const struct user *who, const struct k86_deb *d)
     return 0;
 }
 
-static int install(const struct user *who, char *password)
+static int install(const struct asker *who, char *password)
 {
     if (now.state != K86_DEB_READY || step != STEP_NONE)
         return -EINVAL;
-    if (lockscreen_active() || !who->admin) {
+    if (who->locked || !who->admin) {
         say("Only an admin can install apps.");
         return -EPERM;
     }
+#ifdef LKX_ROOT_PROGRAM
+    int chosen = rootpass_state(DIR_WORK);
+    if (chosen < 0) {
+        say("The install password's record is damaged: nothing can be installed.");
+        return -EPERM;
+    }
+    if (!chosen && strlen(password) < ROOTPASS_MIN) {
+        say("The install password needs at least 6 characters.");
+        return -EACCES;
+    }
+#else
     if (!who->has_password) {
         say("Set a password for your account first (Settings, Users).");
         return -EPERM;
     }
+#endif
     if ((int32_t)(wait_until - uptime_ms()) > 0) {
         say("Wait a moment before trying again.");
         return -EACCES;
     }
-    if (!users_check(users_current(), password)) {
+#ifdef LKX_ROOT_PROGRAM
+    if (!chosen && rootpass_set(DIR_WORK, password)) {
+        say("Couldn't save the install password.");
+        return -EIO;
+    }
+    int right = rootpass_check(DIR_WORK, password);
+#else
+    int right = users_check(users_current(), password);
+#endif
+    if (!right) {
         /* As the lock screen: after a few, a wait that grows to 30 s. */
         fails++;
         uint32_t wait = fails < 3 ? 0 : 1000u << (fails - 2 > 5 ? 5 : fails - 2);
@@ -430,14 +470,14 @@ static int install(const struct user *who, char *password)
     return 0;
 }
 
-int debinstall_call(struct k86_deb *d)
+/* One request from `who`, who may be NULL (nobody logged in). */
+static int handle(const struct asker *who, struct k86_deb *d)
 {
     char password[sizeof(d->password) + 1];
     memcpy(password, d->password, sizeof(d->password));
     password[sizeof(d->password)] = 0;
     explicit_bzero(d->password, sizeof(d->password));
     debinstall_poll();
-    const struct user *who = users_get(users_current());
     int err = 0;
     if (!who) {
         err = -EPERM;
@@ -465,11 +505,56 @@ int debinstall_call(struct k86_deb *d)
     if (theirs && step == STEP_INSTALL)
         read_progress(out.progress, sizeof(out.progress));
     out.admin = who && who->admin;
+#ifdef LKX_ROOT_PROGRAM
+    int chosen = rootpass_state(DIR_WORK);
+    out.install_password = chosen ? K86_DEB_PASSWORD_SET : K86_DEB_PASSWORD_NEW;
+    out.has_password = chosen >= 0;
+#else
     out.has_password = who && who->has_password;
+#endif
     if (err == -EBUSY)
         snprintf(out.message, sizeof(out.message), "Another installation is still running.");
     *d = out;
     return err;
 }
+
+#ifdef LKX_ROOT_PROGRAM
+
+int debinstall_serve(const char *name, int admin, struct k86_deb *d)
+{
+    struct asker who = { .admin = admin != 0 };
+    if (!*name || strlen(name) >= sizeof(who.name))
+        return handle(0, d);
+    strcpy(who.name, name);
+    /* A name from the shell goes no further than this: kept as text. */
+    d->path[sizeof(d->path) - 1] = 0;
+    d->name[sizeof(d->name) - 1] = 0;
+    return handle(&who, d);
+}
+
+#else
+
+int debinstall_call(struct k86_deb *d)
+{
+    const struct user *user = users_get(users_current());
+    struct asker who = { .locked = lockscreen_active() };
+    if (user) {
+        snprintf(who.name, sizeof(who.name), "%s", user->name);
+        who.admin = user->admin;
+        who.has_password = user->has_password;
+    }
+    /* Only from the Linux files: the disk after LiteKern X's own. */
+    if (d->op == K86_DEB_OPEN && d->vol != storage_count())
+        d->name[0] = 0;
+    if (!rootlink_active())
+        return handle(user ? &who : 0, d);
+    int err = -EPERM;
+    if (user && !(who.locked && d->op == K86_DEB_INSTALL))
+        err = rootlink_deb(who.name, who.admin, d);
+    explicit_bzero(d->password, sizeof(d->password));
+    return err;
+}
+
+#endif /* LKX_ROOT_PROGRAM */
 
 #endif

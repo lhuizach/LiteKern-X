@@ -11,6 +11,7 @@
  * It ends when the shell ends, with the same result. */
 #define _GNU_SOURCE
 #include "platform/applaunch.h"
+#include "platform/debinstall.h"
 #include "platform/linuxfiles.h"
 #include "platform/rootlink.h"
 
@@ -28,6 +29,7 @@
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define CHILDREN    64
@@ -44,6 +46,13 @@ void kprintf(const char *fmt, ...)
     fputs("lkx-root: ", stderr);
     vfprintf(stderr, fmt, args);
     va_end(args);
+}
+
+uint32_t uptime_ms(void)                /* the installer's clock */
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint32_t)((long long)t.tv_sec * 1000 + t.tv_nsec / 1000000);
 }
 
 /* What it started: an app (its end is told on `fd`) or a short helper. */
@@ -134,6 +143,45 @@ static int serve_files(const struct rootlink_request *q, int out)
     children[slot].fd = -1;
     children[slot].app = 0;
     return 0;
+}
+
+/* The installer's copy of a user's file: read as them, as for Files. */
+static const char *deb_user;
+
+int linuxfiles_copy(const char *path, const char *name, int fd, uint32_t max)
+{
+    struct rootlink_request q = { .op = ROOT_FILES, .arg = ROOT_FILES_READ, .len = max + 1 };
+    if (!deb_user || strlen(path) >= sizeof(q.text) || strlen(name) >= sizeof(q.more))
+        return -EINVAL;
+    snprintf(q.name, sizeof(q.name), "%s", deb_user);
+    strcpy(q.text, path);
+    strcpy(q.more, name);
+    int ends[2];
+    if (pipe2(ends, O_CLOEXEC))
+        return -EIO;
+    int err = serve_files(&q, ends[1]);
+    close(ends[1]);
+    int result = err ? -EACCES : linuxfiles_collect(ends[0], fd, max);
+    close(ends[0]);
+    return result;
+}
+
+/* The shell's SYS_DEB: the package request waits on the answer socket. */
+static void serve_deb(const struct rootlink_request *q, int answer)
+{
+    static struct rootlink_deb_answer a;
+    memset(&a, 0, sizeof(a));
+    ssize_t n = recv(answer, &a.deb, sizeof(a.deb), MSG_DONTWAIT);
+    if (n != (ssize_t)sizeof(a.deb)) {
+        kprintf("a package request that can't be read\n");
+    } else {
+        deb_user = q->name;
+        a.result = debinstall_serve(q->name, q->arg, &a.deb);
+        deb_user = 0;
+        ssize_t sent = send(answer, &a, sizeof(a), MSG_NOSIGNAL | MSG_DONTWAIT);
+        (void)sent;
+    }
+    explicit_bzero(&a, sizeof(a));
 }
 
 /* Runs LiteKern X's X server starter, as root, with the files at the numbers
@@ -290,6 +338,12 @@ static int serve(int channel, const char *starter)
         result = nfds == 2 ? serve_files(&q, fds[1]) : -1;
         tell(answer, result, 0);
         break;
+    case ROOT_DEB:
+        serve_deb(&q, answer);
+        break;
+    case ROOT_INSTALLING:
+        tell(answer, debinstall_installing(), 0);
+        break;
     case ROOT_XWAYLAND:
         /* Its answer comes from the process it starts; if none does, closing
          * the socket says so. */
@@ -408,7 +462,8 @@ int main(int argc, char **argv)
 
     struct pollfd p[2] = { { signals, POLLIN, 0 }, { channel[0], POLLIN, 0 } };
     for (;;) {
-        if (poll(p, 2, 1000) < 0 && errno != EINTR)
+        debinstall_poll();              /* the checking's next step, the installing's end */
+        if (poll(p, 2, debinstall_installing() ? 250 : 100) < 0 && errno != EINTR)
             break;
         struct signalfd_siginfo s;
         while (read(signals, &s, sizeof(s)) == (ssize_t)sizeof(s))
@@ -418,6 +473,11 @@ int main(int argc, char **argv)
             p[1].fd = -1;               /* the shell closed it: wait for its end */
         int status = collect();
         if (status >= 0) {
+            /* An installation isn't cut off: it's waited for. */
+            while (debinstall_installing()) {
+                usleep(250000);
+                debinstall_poll();
+            }
             linuxuser_end_all();        /* nothing of a gone shell's carries on */
             return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
         }

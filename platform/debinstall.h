@@ -10,6 +10,8 @@
 /* SYS_DEB (kernel/sys_app.c): d->op says what; the state comes back in *d.
  * The password in it is wiped. 0, or a negative error with d->message. */
 int debinstall_call(struct k86_deb *d);
+/* The same, in lkx-root, for the user the shell names. */
+int debinstall_serve(const char *name, int admin, struct k86_deb *d);
 
 /* Call often: moves a check or an installation along. */
 void debinstall_poll(void);

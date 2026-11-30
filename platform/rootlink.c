@@ -89,6 +89,45 @@ int rootlink_ask(const struct rootlink_request *q, const int *fds, int nfds, str
     return err;
 }
 
+int rootlink_deb(const char *name, int admin, struct k86_deb *d)
+{
+    struct rootlink_request q = { .op = ROOT_DEB, .arg = admin };
+    if (!rootlink_active() || strlen(name) >= sizeof(q.name))
+        return -EPERM;
+    strcpy(q.name, name);
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair))
+        return -EIO;
+    /* Opening a package copies it first, which can take a while. */
+    struct timeval t = { .tv_sec = ANSWER_S };
+    setsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &t, sizeof(t));
+    static struct rootlink_deb_answer a;
+    ssize_t n = -1;
+    if (send(pair[0], d, sizeof(*d), MSG_NOSIGNAL) == (ssize_t)sizeof(*d) && !send_request(&q, &pair[1], 1)) {
+        close(pair[1]);
+        pair[1] = -1;
+        while ((n = recv(pair[0], &a, sizeof(a), 0)) < 0 && errno == EINTR)
+            ;
+    }
+    explicit_bzero(d->password, sizeof(d->password));
+    close(pair[0]);
+    if (pair[1] >= 0)
+        close(pair[1]);
+    if (n != (ssize_t)sizeof(a)) {
+        kprintf("rootlink: no answer about a package\n");
+        return -EIO;
+    }
+    *d = a.deb;
+    return a.result;
+}
+
+int rootlink_installing(void)
+{
+    struct rootlink_request q = { .op = ROOT_INSTALLING };
+    struct rootlink_answer a;
+    return !rootlink_ask(&q, 0, 0, &a, 0) && a.result == 1;
+}
+
 static int slot_of(pid_t pid)
 {
     for (int i = 0; i < SPAWNED; i++)

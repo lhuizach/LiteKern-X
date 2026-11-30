@@ -519,6 +519,21 @@ Not tested: log out, adding, renaming and removing users through `lkx-root`; clo
 
 Limits: a taken-over shell can run any program as any LiteKern user's Linux account, and remove those accounts and their files. `lkx-root` does one request at a time: making an account holds the others up for a few seconds.
 
+#### Part 2: installing (30 Nov 2026)
+
+With `lkx-root`, the whole installer (`platform/debinstall.c`) runs in it; the shell only passes `SYS_DEB` along. Without it, installing works as before, with the user's own password.
+
+- **The install password** (`platform/rootpass.c`) is `lkx-root`'s own: chosen at the first install (6 characters or more, typed twice), kept hashed in `/var/lib/lkx-install/password`, readable by root only. A damaged record stops all installing, and no new password is taken.
+- **No screen changes it.** To choose again, delete that file as root. On the USB image that needs another way in once part 4 removes the password-free console.
+- Whether the user is an admin, and whether the screen is locked, is the shell's word: only the password counts against a taken-over shell, which could still read it as it's typed, or choose it first. The growing delay after wrong ones starts again if the shell restarts.
+- While a package is being copied (up to 20 s) `lkx-root` answers nothing else. If the shell ends during an installation, `lkx-root` waits for it to finish.
+
+Tested in the VM, on throwaway layers over Debian's folders, so nothing was really installed: `tests/linux/test-root.sh`, now 42 checks, all pass (among them a short, wrong or empty password, a claimed non-admin, the record unreadable and not holding the password, a damaged record); hidden, through Files with the shell as `nobody`: choosing the password, typing it again, progress, installed. The old way, shell as root, installed with the user's password and made no record.
+
+`tests/linux/test-linux.sh`: 24 pass, and problem 6 still fails. The original build still builds (kernel 857 of 896 sectors).
+
+Not tested: two passwords that don't match and a short one on the screen, an installation that downloads, Shut Down or a shell restart during one, the damaged-record screen.
+
 ## Progress
 
 - [x] 1. Debian in a VM (problems 3 to 7 still open)

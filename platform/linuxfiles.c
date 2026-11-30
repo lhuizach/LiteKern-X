@@ -159,9 +159,9 @@ void linuxfiles_serve(int list, const char *home, const char *path, const char *
     _exit(0);
 }
 
-#ifndef LKX_ROOT_PROGRAM               /* lkx-root has the reading side only */
+/* --- hearing the reading process --------------------------------------------------------------------- */
 
-/* --- the shell's side ------------------------------------------------------------------------------- */
+#define COPY_MS 20000
 
 static long long now_ms(void)
 {
@@ -191,6 +191,37 @@ static int receive(int fd, void *data, size_t n, long long until)
     }
     return 0;
 }
+
+int linuxfiles_collect(int from, int fd, uint32_t max)
+{
+    long long until = now_ms() + COPY_MS;
+    static char piece[16384];
+    uint32_t got = 0;
+    int result = -EIO;
+    for (;;) {
+        int count;
+        if (receive(from, &count, sizeof(count), until))
+            break;
+        if (count <= 0) {
+            result = count;
+            break;
+        }
+        if ((size_t)count > sizeof(piece) || receive(from, piece, (size_t)count, until))
+            break;
+        got += (uint32_t)count;
+        if (got > max) {
+            result = -EFBIG;
+            break;
+        }
+        if (write(fd, piece, (size_t)count) != count)
+            break;
+    }
+    return result;
+}
+
+#ifndef LKX_ROOT_PROGRAM               /* lkx-root has the reading side only */
+
+/* --- the shell's side ------------------------------------------------------------------------------- */
 
 /* Start the reading process, ours or lkx-root's: the pipe to hear it on, or a
  * negative error. */
@@ -311,36 +342,13 @@ int linuxfiles_read(const char *path, const char *name, void *buf, uint32_t len)
     return result;
 }
 
-#define COPY_MS 20000
-
 int linuxfiles_copy(const char *path, const char *name, int fd, uint32_t max)
 {
     pid_t child;
     int from = start(0, path, name, max + 1, &child);   /* one more, to know it's too big */
     if (from < 0)
         return from;
-    long long until = now_ms() + COPY_MS;
-    static char piece[16384];
-    uint32_t got = 0;
-    int result = -EIO;
-    for (;;) {
-        int count;
-        if (receive(from, &count, sizeof(count), until))
-            break;
-        if (count <= 0) {
-            result = count;
-            break;
-        }
-        if ((size_t)count > sizeof(piece) || receive(from, piece, (size_t)count, until))
-            break;
-        got += (uint32_t)count;
-        if (got > max) {
-            result = -EFBIG;
-            break;
-        }
-        if (write(fd, piece, (size_t)count) != count)
-            break;
-    }
+    int result = linuxfiles_collect(from, fd, max);
     finish(from, child);
     if (result < 0)
         kprintf("linux files: couldn't copy a file (%d)\n", result);

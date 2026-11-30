@@ -648,7 +648,8 @@ static void install_text(void)
         if (!deb.admin)
             add_text("\n\nOnly an admin can install apps.");
         else if (!deb.has_password)
-            add_text("\n\nTo install it, first set a password for your account: Settings, Users.");
+            add_text(deb.install_password ? "\n\nThe install password's record is damaged: nothing can be installed."
+                     : "\n\nTo install it, first set a password for your account: Settings, Users.");
     }
     if (deb.message[0]) {
         add_text(view_len ? "\n\n" : "");
@@ -732,15 +733,28 @@ static void install_tick(void)
     draw_install();
 }
 
+static char first_choice[64];            /* a new install password, to be typed again */
+
+static void password_dialog(const char *title, const char *body, const char *button)
+{
+    wg_dialog_init(&dialog, title, body, button, WG_BUTTON_SUGGESTED, 1);
+    dialog.entry.secret = 1;
+    dialog_for = INSTALL;
+    draw_install();
+}
+
 static void ask_password(void)
 {
     if (deb.state != K86_DEB_READY || !deb.admin || !deb.has_password)
         return;
-    wg_dialog_init(&dialog, "Install Package", "Type your password to install it.", "Install",
-                   WG_BUTTON_SUGGESTED, 1);
-    dialog.entry.secret = 1;
-    dialog_for = INSTALL;
-    draw_install();
+    memset(first_choice, 0, sizeof(first_choice));
+    if (deb.install_password == K86_DEB_PASSWORD_NEW)
+        password_dialog("Choose an Install Password", "6 characters or more. It can't be changed here.",
+                        "Next");
+    else
+        password_dialog("Install Package",
+                        deb.install_password ? "Type the install password." : "Type your password to install it.",
+                        "Install");
 }
 
 static void forget_password(void)
@@ -757,6 +771,28 @@ static void install_choice(int choice)
             show(dialog.r);
         }
         return;
+    }
+    if (choice && deb.install_password == K86_DEB_PASSWORD_NEW) {
+        int n = (int)strlen(dialog.entry.text);
+        if (!first_choice[0]) {
+            if (n < 6) {
+                forget_password();
+                wg_dialog_set_body(&dialog, "It needs at least 6 characters.", 1);
+                draw_install();
+                return;
+            }
+            append(first_choice, dialog.entry.text, first_choice + sizeof(first_choice));
+            forget_password();
+            password_dialog("Type It Again", "The same install password, once more.", "Install");
+            return;
+        }
+        if (strcmp(first_choice, dialog.entry.text)) {
+            memset(first_choice, 0, sizeof(first_choice));
+            forget_password();
+            password_dialog("Choose an Install Password", "They didn't match. Choose it again.", "Next");
+            return;
+        }
+        memset(first_choice, 0, sizeof(first_choice));
     }
     if (choice) {
         memset(deb.password, 0, sizeof(deb.password));
@@ -783,6 +819,7 @@ static void install_choice(int choice)
 
 static void leave_install(void)
 {
+    memset(first_choice, 0, sizeof(first_choice));
     forget_password();
     dialog_for = NONE;
     k86_timer_set(0);

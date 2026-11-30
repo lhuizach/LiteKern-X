@@ -25,6 +25,10 @@ int linuxfiles_copy(const char *path, const char *name, int fd, uint32_t max);
 
 #define LINUXFILES_REPLY_FD 3
 
+/* What a reading process sends on `from`, a file being read, written to `fd`:
+ * 0, -EFBIG past `max` bytes, or another negative error. */
+int linuxfiles_collect(int from, int fd, uint32_t max);
+
 /* The reading process, once it has become the user: lists `path` under `home`
  * (up to `len` entries) or reads `name` there (up to `len` bytes), writes what
  * it finds to LINUXFILES_REPLY_FD and exits. For lkx-root too. */

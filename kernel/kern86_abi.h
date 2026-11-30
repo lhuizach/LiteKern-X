@@ -259,7 +259,7 @@ struct k86_dirent {
 
 #define K86_DEB_STATUS  0       /* op: only how things stand */
 #define K86_DEB_OPEN    1       /* look at the file `name` in `path` on disk `vol` */
-#define K86_DEB_INSTALL 2       /* install it; `password` is the user's own, and is wiped */
+#define K86_DEB_INSTALL 2       /* install it; `password` (see install_password) is wiped */
 #define K86_DEB_CLOSE   3       /* put it away (an installation under way carries on) */
 enum { K86_DEB_NONE, K86_DEB_CHECKING, K86_DEB_READY, K86_DEB_INSTALLING, K86_DEB_DONE, K86_DEB_FAILED };
 struct k86_deb {
@@ -276,7 +276,12 @@ struct k86_deb {
     char changes[384];          /* their names, as many as fit */
     char message[160];
     char progress[48];          /* installing: "Downloading 40%, 2 min"; else "" */
+    int32_t install_password;   /* K86_DEB_PASSWORD_*: which password K86_DEB_INSTALL wants */
 };
+
+#define K86_DEB_PASSWORD_OWN    0   /* the user's own */
+#define K86_DEB_PASSWORD_SET    1   /* the install password */
+#define K86_DEB_PASSWORD_NEW    2   /* there is none yet: this one becomes it */
 
 #define K86_BATTERY_DISCHARGING 0
 #define K86_BATTERY_CHARGING    1

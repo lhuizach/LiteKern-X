@@ -56,7 +56,7 @@ WL_APPS += $(LBUILD)/lkx-xwayland
 # The root program an unprivileged shell works through (platform/rootlink.h).
 WL_APPS += $(LBUILD)/lkx-root
 ROOT_C := platform/root/lkx-root.c platform/applaunch.c platform/linuxuser.c platform/linuxfiles.c \
-          platform/rootlink.c
+          platform/rootlink.c platform/debinstall.c platform/rootpass.c kernel/sha256.c
 endif
 
 # The kernel code that comes along unchanged.

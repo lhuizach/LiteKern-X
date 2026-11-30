@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <sys/types.h>
 
+#include "kernel/kern86_abi.h"
 #include "platform/linuxuser.h"
 
 #define ROOTLINK_ENV    "LKX_ROOT_FD"
@@ -29,6 +30,10 @@ enum rootlink_op {
                          * Answered with its process ID, and later on the same socket with its wait status */
     ROOT_KILL,          /* pid, arg: SIGTERM or SIGKILL, to an app ROOT_SPAWN started (no answer) */
     ROOT_FILES,         /* name, arg: enum rootlink_files, text: folder, more: file, len; +1 file: where to write */
+    ROOT_DEB,           /* name, arg: they're an admin. On the answer socket, before the request is
+                         * sent: a struct k86_deb (platform/debinstall.h). Answered with a
+                         * struct rootlink_deb_answer */
+    ROOT_INSTALLING,    /* answered 1 while an installation runs */
     ROOT_XWAYLAND,      /* uid, text: the arguments, each ended by '\0', nargs of them;
                          * +nfds files, to be at the numbers in nums[]. nums[0]: the Wayland connection.
                          * Answered once when the server is ready */
@@ -50,12 +55,21 @@ struct rootlink_answer {
     struct linuxuser user;              /* ROOT_PREPARE */
 };
 
+struct rootlink_deb_answer {
+    int32_t result;                     /* 0 or -errno */
+    struct k86_deb deb;
+};
+
 /* The shell's side. */
 int rootlink_active(void);              /* there is an lkx-root to ask */
 /* Ask and wait for the answer: 0 with *a filled in, -1 if none came. `fds`:
  * the files to send along. If keep isn't NULL the answer socket stays open
  * and is returned in it. */
 int rootlink_ask(const struct rootlink_request *q, const int *fds, int nfds, struct rootlink_answer *a, int *keep);
+
+/* SYS_DEB, done by lkx-root: *d goes there and comes back. 0 or -errno. */
+int rootlink_deb(const char *name, int admin, struct k86_deb *d);
+int rootlink_installing(void);
 
 /* A Linux app, started by lkx-root or (without one) by this process: these
  * work for both. */
