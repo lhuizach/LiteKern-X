@@ -1,0 +1,115 @@
+# LiteConnekt: linking LiteKern Go and LiteKern X
+
+## Context
+
+LiteKern Go (the A5 phone) and LiteKern X (Debian, on the Eee PC) can't talk to each other. **LiteConnekt** will let you send and copy files, see the phone's pictures, notifications and apps, and use the phone from the PC. `docs/ACCOUNT-PLAN.md` (Go) is planning only, so LiteConnekt must not depend on it.
+
+**Your choices:** same Wi-Fi first; pair with a code now, add the account later; "apps" means using phone apps in a window on the PC; LiteKern X is the only computer.
+
+## Start: LiteKern X only
+
+You're working on LiteKern Go, so **nothing in `LiteKern-Go` is edited, built, committed or branched, and nothing touches the phone, until you say so.** I may read its files to follow how they do things.
+
+- **Now, in X:** the shared code, pairing, X's shell side and X's LiteConnekt app.
+- **Standing in for the phone:** a test program, `tests/connekt/fakephone`, built from the same shared code. It pairs, sends, and serves sample files, photos and notifications. A second hidden copy of X tests X-to-X transfers.
+- **Limit:** until the Go side exists, nothing is proven with a real phone, and the message format may still change.
+
+## What the code gives us, and what's missing
+
+| Have | Missing |
+|---|---|
+| Same app model in both (KERN86, apps talk to the shell over `platform/kip.h`) | The two `kernel/` trees have diverged, and syscall numbers clash (38 and 39 mean different things) |
+| In Go only, `platform/drive.c`: a socket where the shell serves files to another program, hiding `/LiteKern` and refusing while locked. A pattern to follow | LiteKern X has no notifications |
+| `fat_read` reads from any position | `fat_write` only replaces a whole file from memory |
+| Copy and paste between Linux apps (`platform/wayland/wayland.c`) | LiteKern's own apps have no clipboard, on either system |
+| `backend->present(x, y, w, h)` says which screen areas changed; `kernel/deflate.c` compresses | Screen sharing and remote input |
+| OpenSSL on the phone | LiteKern X's disk has only 64 MB for files |
+
+## How it works
+
+```
+ Phone (Go)                                           PC (X)
+ LiteConnekt app, Files, Gallery                      LiteConnekt app, Files
+        | SYS_CONNEKT                                        | SYS_CONNEKT
+ lkx-shell  (files, lock, permissions)                lkx-shell
+        | local socket                                       | local socket
+ lkx-connektd  (own unprivileged account) <== TLS ==> lkx-connektd
+```
+
+- **`lkx-connektd`**, a new program from shared source, does the networking, pairing and thumbnails. It has no access to the disk, screen or input. It asks the shell, over a local socket that checks which account is connecting.
+- **The shell decides.** Permissions, hidden files and the lock are checked there. Everything from `lkx-connektd` is treated as untrusted. This matters because the phone's shell runs as root, so network data must not be parsed in it.
+- **One call:** `SYS_CONNEKT = 100` in `kern86_abi.h` and `kip.h`, clear of the clashing numbers, plus a `K86_EVENT_CONNEKT` event.
+- **Shared code:** a `connekt/` folder (protocol, `connektd`, tests). It lives in LiteKern-X for now. A sync script will copy it to LiteKern-Go later, and a test will fail if the copies differ.
+- **Protocol:** length-prefixed messages with fields written byte by byte (one side is 32-bit, the other 64-bit). The first message gives the version and supported features, so the systems can be updated separately.
+- **Finding each other:** a small UDP broadcast on the local network, with typing the address as a fallback.
+
+### Pairing and security
+
+- Each device makes its own key and certificate. Connections use TLS 1.3, and each side accepts only the saved certificate of a paired device.
+- Both screens show the same **6-digit code**, and you confirm on both. Each side commits to a random value before revealing it, so someone in between can't search for a matching code.
+- LiteConnekt is off until turned on. Unpaired devices can only ask to pair, and only while the pairing screen is open.
+- Permissions are set **on the phone**, one switch per feature: files, photos, notifications, clipboard, screen. The shell stores them in `/LiteKern`.
+- The phone is your brother's, and `FAMILY-PLAN.md` says parents don't see his pictures or messages. So LiteConnekt shows an icon while connected, and he can see what's shared and disconnect. It is not a way to monitor him.
+- **Files never shared:** `/LiteKern`, other users' folders, and sign-in files. `r3lay.session` is visible in the phone's home folder, so it must be blocked by name.
+- **While the phone is locked** (with a PIN or password): no files, photos, clipboard or screen, as the phone's USB drive does today. Only connection status and battery. Notification text is hidden by default.
+
+## Stages
+
+Each ends tested and committed (X on `debian-version`). Any download needs your yes first.
+
+| # | What you get | Now, in LiteKern X | Later, in LiteKern Go (waits for you) | Size |
+|---|---|---|---|---|
+| 0 | Proof it can work | A test TLS connection in the Debian VM. Needs Debian's OpenSSL development package. | Check that the Eee PC and A5 reach each other on your Wi-Fi, including with the phone's screen off. | Small |
+| 1 | Devices pair and show "Connected", with battery | `connekt/`, `lkx-connektd`, `platform/connekthost.c`, `apps/connekt/`; a systemd service (`linux/debian/autostart/install.sh`, USB `packages.txt`). | The phone's shell side, app, permission switches and init script. | Large |
+| 2 | **Send files both ways** | "Send to phone" in Files (including Linux files, through the existing read path), progress, accept prompt, never overwrite, check free space and a SHA-256. Received files go to `Documents/Received`. | "Send to PC" in Files and Gallery. | Medium |
+| 3 | **Browse the phone's photos and files** | Photos grid and folder view; open or save a copy. | Serving files; thumbnails made in `lkx-connektd`. | Medium |
+| 4 | Phone **notifications** on the PC | Pop-ups and a list. | Forward from `SYS_NOTIFY`. Only apps that already notify (such as Clock and R3lay). | Medium |
+| 5 | **Copy and paste** between devices | A text clipboard in the shell, Copy and Paste in `kernel/widget.c`, bridged to the Linux clipboard. First a "Send clipboard" button. | The same clipboard on the phone. | Medium |
+| 6a | List phone apps and open one | The list in the LiteConnekt app. | Reuse the `desktop_open_later()` path. | Small |
+| 6b | **See the phone's screen** | Waits for the Go trial of frame rate, delay, CPU and heat. The viewer scales to fit the Eee PC's 600-pixel height. | Capture changed areas from `present`, shrink to half size, compress. | Large, uncertain |
+| 6c | **Control** it with mouse and keyboard | Send mouse and keys. | Feed `plat_pointer()` and `plat_key()`, plus Back and Home. | Medium |
+| 7 | Devices find each other through **LiteAccount** | After `ACCOUNT-PLAN.md` phase 3: a Supabase `devices` table (name, type, certificate fingerprint, local address) that only its owner can read. Each new device still needs one confirmation. Files never go through Supabase. | The same. | Medium |
+
+I'd work through the X column from stage 0 to stage 5, stopping after each stage to report. Stage 2 with a real phone is the first really useful point.
+
+### Details to get right
+
+- **File size:** stage 2 starts with a 64 MB limit, using the existing `fat_write`. Larger files later need a chunked writer in `kernel/fat32.c` that keeps the old file safe if it fails, tested with `fsck.fat` through `tests/fat/`.
+- **Space on X:** before stage 2, make new disks bigger (proposed 512 MB with `FAT_MB`, after checking it fits the 2 GB image). `install.sh` keeps an existing disk, so that one needs its files copied to a new disk, with a backup kept.
+- **Shared file rules:** X's `connekthost.c` follows the path walking and `hidden()` checks in Go's `platform/drive.c`. When Go gets LiteConnekt, move them where both its users share one copy, so the rules can't drift apart.
+- **Screen control:** the phone asks every session and shows a Stop button. It stops when the phone locks. Remote input can't enter a lock PIN or password, change LiteConnekt permissions or pairing, or use a parent PIN screen.
+- **Not possible:** calls and texts (the phone's modem is never started) and Android apps. Screen use only works while both are on the same Wi-Fi.
+- **Windows and away from home:** not in this plan.
+
+## Files
+
+- **New in X now:** `connekt/` (protocol, `connektd`, TLS, discovery, pairing), `platform/connekthost.c/.h`, `apps/connekt/`, `tests/connekt/`, `docs/LITECONNEKT-PLAN.md`.
+- **Changed in X:** `kernel/kern86_abi.h`, `kernel/sys_app.c`, `platform/kip.h`, `platform/main.c` (wait on the new socket), `sdk/kern86.h`, `platform/Makefile` (build `connektd` with OpenSSL), `apps/files`, `kernel/desktop.c` (notifications), `platform/wayland/wayland.c` (clipboard), `linux/debian/`. The Buildroot and bare-kernel builds must still build, without LiteConnekt.
+- **Go, later:** the same shared changes, plus `apps/connekt`, `apps/files`, `apps/gallery`, a status icon and prompts in `kernel/desktop.c`, a `lkxconnekt` account and init script under `linux/`, `tools/sync-connekt.sh`, and a line in `ACCOUNT-PLAN.md`.
+
+**First step after approval:** save this as `docs/LITECONNEKT-PLAN.md` in LiteKern X, then do X's part of stage 0. `docs/BROWSER-JS-PLAN.md` (untracked) is left alone.
+
+## Testing
+
+**Now (X only):**
+
+1. X's hidden `headless` backend paired with `fakephone`, and with a second hidden X, on test ports, driven by scripted input with screenshots. New `tests/connekt/test-connekt.sh`.
+2. **Attacks that must fail:** unknown certificate; man in the middle during pairing; `..` paths, `/LiteKern`, `r3lay.session`; oversized or cut-off messages; switched-off permissions; requests while locked; a stand-in for a taken-over `connektd` (like `tests/linux/test-root.sh`).
+3. **Reliability:** connection drops mid-transfer, full disk, restart of either side. No half files left, and the disk passes `fsck.fat`.
+4. **Existing tests:** `tests/linux/test-linux.sh` (one known failure) and `test-root.sh`.
+
+**Later (with Go, once you say):** Go's PC build paired with X; Go's own tests; check that the `lkxconnekt` account can't read the data disk or Wi-Fi passwords, and that the RAM disk stays under 18 MB. Then the Eee PC with the A5, recording transfer speed and memory use. Anything untested gets written down in the plan.
+
+## Stage 0 results (30 Nov 2026): X part done
+
+`connekt/tls.c` is the real code for the later stages, not a throwaway trial. Each device makes a P-256 key and certificate, kept in a file only its owner can read. Connections use TLS 1.3 only, and both sides must show a certificate. A device is known by the certificate's fingerprint, which the caller checks after the handshake (`connekt/tls.h`).
+
+```sh
+sh tests/connekt/test-tls.sh
+```
+
+- All 10 checks pass in WSL (Ubuntu, 64-bit, OpenSSL 3.5) and in the Debian VM (32-bit, OpenSSL 3.0.22), each over 127.0.0.1. In WSL, with the fingerprint check deliberately broken, the two checks that refuse a stranger fail.
+- The VM (32-bit) connected to WSL (64-bit) with `tls_test connect` and `listen`: TLS 1.3, data both ways, and each saw the other's right fingerprint. Both run on one PC, through VirtualBox's network, so this isn't a test over a real network, and this by-hand mode doesn't refuse anyone.
+- `libssl-dev` was added to the VM (2.5 MB, from Debian's security updates). Building LiteConnekt on X will need it, and the USB image will need `libssl3` (to check in stage 1).
+
+Still to do, with LiteKern Go: whether the Eee PC and the A5 reach each other on the home Wi-Fi, including with the phone's screen off.
