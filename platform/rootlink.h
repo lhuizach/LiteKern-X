@@ -34,6 +34,9 @@ enum rootlink_op {
                          * sent: a struct k86_deb (platform/debinstall.h). Answered with a
                          * struct rootlink_deb_answer */
     ROOT_INSTALLING,    /* answered 1 while an installation runs */
+    ROOT_NET,           /* like ROOT_DEB, with a struct rootlink_net there and back */
+    ROOT_POWER,         /* arg: 1 restart, 0 off. Through systemd, and only where LKX_SYSTEMD is set */
+    ROOT_BRIGHTNESS,    /* arg: percent; lkx-root picks the backlight, and never goes below 5 */
     ROOT_XWAYLAND,      /* uid, text: the arguments, each ended by '\0', nargs of them;
                          * +nfds files, to be at the numbers in nums[]. nums[0]: the Wayland connection.
                          * Answered once when the server is ready */
@@ -60,6 +63,16 @@ struct rootlink_deb_answer {
     struct k86_deb deb;
 };
 
+/* The network, which is lkx-root's to run (platform/net.c). */
+enum { ROOT_NET_STATUS, ROOT_NET_SCAN, ROOT_NET_JOIN, ROOT_NET_FORGET };
+
+struct rootlink_net {
+    int32_t op, result;                 /* result: as kernel/net.h's calls return */
+    struct k86_net status;
+    char ssid[K86_SSID_MAX], password[K86_PASSWORD];
+    struct k86_wifi found[K86_WIFI_MAX];
+};
+
 /* The shell's side. */
 int rootlink_active(void);              /* there is an lkx-root to ask */
 /* Ask and wait for the answer: 0 with *a filled in, -1 if none came. `fds`:
@@ -70,6 +83,10 @@ int rootlink_ask(const struct rootlink_request *q, const int *fds, int nfds, str
 /* SYS_DEB, done by lkx-root: *d goes there and comes back. 0 or -errno. */
 int rootlink_deb(const char *name, int admin, struct k86_deb *d);
 int rootlink_installing(void);
+/* m->op and what it needs go there; the rest of *m comes back. 0, or -1. */
+int rootlink_net(struct rootlink_net *m);
+/* Sends `op` and waits for it to be taken: 0, or -1. */
+int rootlink_simple(int op, int arg);
 
 /* A Linux app, started by lkx-root or (without one) by this process: these
  * work for both. */

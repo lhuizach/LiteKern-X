@@ -9,7 +9,9 @@ cd "$(dirname "$0")/../.."
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
 if [ "${1:-}" != inside ]; then
     make -s -f platform/Makefile WAYLAND=1 KEYBOARD=qwerty build-linux-wayland/lkx-root
-    exec unshare -m -p -f --mount-proc sh "$0" inside
+    # Never with these: the tests must not switch the machine off or run its network.
+    unset LKX_SYSTEMD LKX_NETWORK LKX_TARGET LKX_OWN_BACKLIGHT
+    exec unshare -n -m -p -f --mount-proc sh "$0" inside
 fi
 
 # The test installs packages: onto layers over Debian's folders, kept in memory
@@ -43,6 +45,16 @@ chown -R 2000000000:2000000000 /var/lib/lkx/home/lkx1
 chmod 755 /var/lib/lkx/home
 chmod 700 /var/lib/lkx/home/lkx1
 
+# Stand-ins for two backlights: the firmware's is the one to be chosen.
+for b in graphics:raw:1000 acpi:firmware:200; do
+    name=${b%%:*}; rest=${b#*:}
+    mkdir -p "/srv/backlight/$name"
+    echo "${rest%:*}" > "/srv/backlight/$name/type"
+    echo "${rest#*:}" > "/srv/backlight/$name/max_brightness"
+    echo 7 > "/srv/backlight/$name/brightness"
+done
+export LKX_BACKLIGHT=/srv/backlight
+
 sleep 60 &
 bystander=$!                            # root's: lkx-root must not stop it
 result=0
@@ -63,6 +75,27 @@ record=/var/lib/lkx-install/password
 check "the record is root's alone" test "$(stat -c '%u %a' $record)" = "0 600"
 check "the password isn't in it, or in the log" sh -c "! grep -q first-choice $record /srv/log"
 check "the packages went in (on the test's layer)" dpkg-query -W lkx-test-one lkx-test-two >/dev/null
+
+check "the brightness went to the firmware's backlight, 5% at least" test "$(cat /srv/backlight/acpi/brightness)" = 10
+check "and not to the other one" test "$(cat /srv/backlight/graphics/brightness)" = 7
+
+# The network: this test has one of its own, with a made-up card ("home" saved).
+ip link add eth0 type dummy
+mount -t sysfs sysfs /sys
+mkdir -m 700 -p /var/lib/lkx-net
+mount -t tmpfs -o mode=700 t /var/lib/lkx-net
+echo "wifi 686f6d65 70617373776f72642d31" > /var/lib/lkx-net/wifi.txt
+chmod 600 /var/lib/lkx-net/wifi.txt
+# rootprobe, under this name on the test's layer, notes which signals it was
+# started with held back. (execl uses the name: /sbin/udhcpc.)
+rm -f /usr/sbin/udhcpc
+cp /srv/rootprobe /usr/sbin/udhcpc
+LKX_NETWORK=1 timeout 40 /srv/lkx-root --user nobody -- /srv/rootprobe net 2>/srv/netlog || result=1
+check "lkx-root ran the network" grep -q "Ethernet eth0" /srv/netlog
+check "the forgotten network left the file" sh -c "! grep -q 686f6d65 /var/lib/lkx-net/wifi.txt"
+check "the file is still root's alone" test "$(stat -c '%u %a' /var/lib/lkx-net/wifi.txt)" = "0 600"
+check "what it starts can be stopped (no signals held back)" \
+    sh -c "grep -q . /srv/udhcpc-mask && ! grep -v '0000000000000000$' /srv/udhcpc-mask | grep -q ."
 
 echo 'rubbish' > "$record"
 timeout 40 /srv/lkx-root --user nobody -- /srv/rootprobe damaged 2>>/srv/log || result=1

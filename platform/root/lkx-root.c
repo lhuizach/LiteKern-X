@@ -13,12 +13,17 @@
 #include "platform/applaunch.h"
 #include "platform/debinstall.h"
 #include "platform/linuxfiles.h"
+#include "platform/platform.h"
 #include "platform/rootlink.h"
+#include "kernel/net.h"
+#include "kernel/settings.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <poll.h>
+#include <pthread.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -28,6 +33,7 @@
 #include <sys/prctl.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -36,6 +42,7 @@
 #define FILES_S     25                  /* longer than the shell waits for any file */
 #define X_UID_FIRST 2000000000u         /* platform/linuxuser.c's accounts */
 #define X_UID_COUNT 1000u
+#define DIR_NET     "/var/lib/lkx-net"  /* root's alone: the saved Wi-Fi passwords */
 #define MOVED       200                 /* above every number a file may be asked for at */
 
 /* linuxuser.c's and linuxfiles.c's log lines: to the journal. */
@@ -182,6 +189,154 @@ static void serve_deb(const struct rootlink_request *q, int answer)
         (void)sent;
     }
     explicit_bzero(&a, sizeof(a));
+}
+
+/* platform/net.c keeps its saved networks through these two. LiteKern X's own
+ * disk is the shell's, so here they're a file only root can read. */
+static int net_path(const char *name, char *path, size_t max)
+{
+    struct stat st;
+    if (strcmp(name, "wifi.txt") || (mkdir(DIR_NET, 0700) && errno != EEXIST) || lstat(DIR_NET, &st) ||
+        !S_ISDIR(st.st_mode) || st.st_uid || chmod(DIR_NET, 0700))
+        return -1;
+    snprintf(path, max, "%s/%s", DIR_NET, name);
+    return 0;
+}
+
+int settings_read_file(const char *name, void *buf, uint32_t max)
+{
+    char path[128];
+    if (net_path(name, path, sizeof(path)))
+        return -EIO;
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return -errno;
+    ssize_t n = read(fd, buf, max);
+    close(fd);
+    return n < 0 ? -EIO : (int)n;
+}
+
+int settings_write_file(const char *name, const void *data, uint32_t len)
+{
+    char path[128], fresh[136];
+    if (net_path(name, path, sizeof(path)))
+        return -EIO;
+    snprintf(fresh, sizeof(fresh), "%s.new", path);
+    unlink(fresh);
+    int fd = open(fresh, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return -EIO;
+    int bad = write(fd, data, len) != (ssize_t)len || fsync(fd);
+    bad |= close(fd) != 0;
+    return bad || rename(fresh, path) ? -EIO : (int)len;
+}
+
+/* The shell's network calls: the data waits on the answer socket. */
+static void serve_net(int answer)
+{
+    static struct rootlink_net m;
+    if (recv(answer, &m, sizeof(m), MSG_DONTWAIT) != (ssize_t)sizeof(m)) {
+        kprintf("a network request that can't be read\n");
+        return;
+    }
+    m.ssid[sizeof(m.ssid) - 1] = 0;
+    m.password[sizeof(m.password) - 1] = 0;
+    memset(&m.status, 0, sizeof(m.status));
+    memset(m.found, 0, sizeof(m.found));
+    switch (m.op) {
+    case ROOT_NET_STATUS:
+        net_status(&m.status);
+        m.result = 0;
+        break;
+    case ROOT_NET_SCAN:
+        m.result = net_scan(m.found, K86_WIFI_MAX);
+        break;
+    case ROOT_NET_JOIN:
+        /* Both go into commands to wpa_supplicant: plain text only. */
+        m.result = !m.ssid[0] || strpbrk(m.password, "\r\n") ? -EINVAL : net_join(m.ssid, m.password);
+        break;
+    case ROOT_NET_FORGET:
+        m.result = net_forget(m.ssid);
+        break;
+    default:
+        m.result = -EINVAL;
+        break;
+    }
+    explicit_bzero(m.password, sizeof(m.password));
+    ssize_t sent = send(answer, &m, sizeof(m), MSG_NOSIGNAL | MSG_DONTWAIT);
+    (void)sent;
+}
+
+static int power(int restart)
+{
+    if (!getenv("LKX_SYSTEMD"))
+        return -1;
+    kprintf("%s, through systemd\n", restart ? "restarting" : "switching off");
+    sync();
+    pid_t pid = fork();
+    if (!pid) {
+        execl("/bin/systemctl", "systemctl", "--no-block", restart ? "reboot" : "poweroff", (char *)0);
+        _exit(127);
+    }
+    int status = 0;
+    return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status) ? 0 : -1;
+}
+
+/* The first line of dir/name/file as a number, or -1. */
+static long sys_number(const char *dir, const char *name, const char *file, char *text, size_t max)
+{
+    char path[600], line[32] = "";
+    snprintf(path, sizeof(path), "%s/%s/%s", dir, name, file);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return -1;
+    if (!fgets(line, sizeof(line), f))
+        line[0] = 0;
+    fclose(f);
+    line[strcspn(line, "\n")] = 0;
+    if (text)
+        snprintf(text, max, "%s", line);
+    return line[0] ? atol(line) : -1;
+}
+
+/* The backlight the shell shows (platform/machine.c picks by the same order),
+ * where it's LiteKern X's to set. LKX_BACKLIGHT: the tests' own folder. */
+static int brightness(int percent)
+{
+    static const char *const order[] = { "firmware", "platform", "raw" };
+    const char *dir = getenv("LKX_BACKLIGHT");
+    if (!dir && !getenv("LKX_OWN_BACKLIGHT") && !getenv("LKX_TARGET"))
+        return -1;
+    if (!dir || !*dir)
+        dir = "/sys/class/backlight";
+    percent = percent < 5 ? 5 : percent > 100 ? 100 : percent;
+    for (int k = 0; k < 3; k++) {
+        DIR *d = opendir(dir);
+        struct dirent *e;
+        while (d && (e = readdir(d))) {
+            char type[32] = "";
+            if (e->d_name[0] == '.')
+                continue;
+            sys_number(dir, e->d_name, "type", type, sizeof(type));
+            long max = sys_number(dir, e->d_name, "max_brightness", 0, 0);
+            if (strcmp(type, order[k]) || max <= 0)
+                continue;
+            long long v = ((long long)percent * max + 50) / 100;
+            char path[600], text[32];
+            snprintf(path, sizeof(path), "%s/%s/brightness", dir, e->d_name);
+            int len = snprintf(text, sizeof(text), "%lld\n", v < 1 ? 1 : v);
+            closedir(d);
+            int fd = open(path, O_WRONLY | O_CLOEXEC);
+            if (fd < 0)
+                return -1;
+            ssize_t n = write(fd, text, (size_t)len);
+            close(fd);
+            return n == len ? 0 : -1;
+        }
+        if (d)
+            closedir(d);
+    }
+    return -1;
 }
 
 /* Runs LiteKern X's X server starter, as root, with the files at the numbers
@@ -344,6 +499,15 @@ static int serve(int channel, const char *starter)
     case ROOT_INSTALLING:
         tell(answer, debinstall_installing(), 0);
         break;
+    case ROOT_NET:
+        serve_net(answer);
+        break;
+    case ROOT_POWER:
+        tell(answer, power(q.arg == 1), 0);
+        break;
+    case ROOT_BRIGHTNESS:
+        tell(answer, brightness(q.arg), 0);
+        break;
     case ROOT_XWAYLAND:
         /* Its answer comes from the process it starts; if none does, closing
          * the socket says so. */
@@ -404,6 +568,13 @@ static int become_shell_user(const char *user, const char *extra)
     return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
 }
 
+static void unblock_all(void)
+{
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, 0);
+}
+
 int main(int argc, char **argv)
 {
     const char *user = 0, *groups = 0;
@@ -431,6 +602,9 @@ int main(int argc, char **argv)
     strcpy(slash, "/lkx-xwayland");
 
     unsetenv(ROOTLINK_ENV);             /* this program asks nobody */
+    /* It holds signals back to read them in its loop; what it starts mustn't
+     * (udhcpc couldn't be stopped). */
+    pthread_atfork(0, 0, unblock_all);
     int channel[2];
     sigset_t mask;
     sigemptyset(&mask);
@@ -459,10 +633,12 @@ int main(int argc, char **argv)
     if (shell < 0)
         return 1;
     kprintf("the shell runs as %s\n", user ? user : "root");
+    net_init();                         /* only where the network is LiteKern X's (LKX_NETWORK) */
 
     struct pollfd p[2] = { { signals, POLLIN, 0 }, { channel[0], POLLIN, 0 } };
     for (;;) {
         debinstall_poll();              /* the checking's next step, the installing's end */
+        net_poll();
         if (poll(p, 2, debinstall_installing() ? 250 : 100) < 0 && errno != EINTR)
             break;
         struct signalfd_siginfo s;

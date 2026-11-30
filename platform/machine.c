@@ -27,6 +27,9 @@
 #include "kernel/settings.h"
 #include "kernel/timezones.h"
 #include "platform/platform.h"
+#ifdef LKX_WAYLAND
+#include "platform/rootlink.h"
+#endif
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -93,7 +96,7 @@ static void find_backlight(void)
     static const char *const order[] = { "firmware", "platform", "raw" };
     const char *dir = dir_of("LKX_BACKLIGHT", "/sys/class/backlight");
     backlight[0] = '\0';
-    if (!target && !getenv("LKX_BACKLIGHT"))
+    if (!target && !getenv("LKX_BACKLIGHT") && !getenv("LKX_OWN_BACKLIGHT"))
         return;
     for (int k = 0; k < 3 && !backlight[0]; k++) {
         DIR *d = opendir(dir);
@@ -124,6 +127,10 @@ static int brightness_now(void)
 
 static int write_brightness(int percent)
 {
+#ifdef LKX_WAYLAND
+    if (rootlink_active())
+        return rootlink_simple(ROOT_BRIGHTNESS, percent) ? -EIO : 0;
+#endif
     long max = read_long(backlight, ".", "max_brightness");
     if (max <= 0)
         return -ENODEV;

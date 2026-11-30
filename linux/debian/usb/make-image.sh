@@ -116,6 +116,7 @@ install -d "$root/etc/systemd/system/litekernx.service.d"
 cat > "$root/etc/systemd/system/litekernx.service.d/network.conf" <<'EOF'
 [Service]
 Environment=LKX_NETWORK=1
+Environment=LKX_OWN_BACKLIGHT=1
 ExecStartPre=-/usr/bin/udevadm settle --timeout=15
 ExecStartPre=-/usr/bin/busybox killall wpa_supplicant udhcpc
 EOF

@@ -534,6 +534,18 @@ Tested in the VM, on throwaway layers over Debian's folders, so nothing was real
 
 Not tested: two passwords that don't match and a short one on the screen, an installation that downloads, Shut Down or a shell restart during one, the damaged-record screen.
 
+#### Part 3: network, power and brightness (30 Nov 2026)
+
+- **Network:** with `lkx-root`, `platform/net.c` runs in it, where `LKX_NETWORK` is set, and the shell passes each call on (the status at most twice a second). **Saved Wi-Fi networks are now `lkx-root`'s file**, `/var/lib/lkx-net/wifi.txt`, root only, not on LiteKern X's disk: a taken-over shell can still join and forget networks and see a password as it's typed, but can't read saved ones. Networks saved by an earlier image aren't carried over.
+- **Restart and Shut Down:** `lkx-root` asks systemd, only where `LKX_SYSTEMD` is set.
+- **Brightness** hadn't worked on the USB image at all: only the Buildroot build set it. The image now sets `LKX_OWN_BACKLIGHT`; with `lkx-root`, it writes the value, picking the backlight itself and never going below 5%.
+
+Tested in the VM: `tests/linux/test-root.sh`, now 60 checks, all pass three times (its check that started programs hold no signals back was seen to fail with that fix taken out). It uses a stand-in backlight, and a network of its own with a made-up card; one saved network was read from the file and forgotten. Hidden, shell as `nobody`, on a private virtual cable with busybox as router and DHCP client: an address, and the network icon; Restart and Shut Down from the menu asked a stand-in `systemctl` for `reboot` and `poweroff`.
+
+`tests/linux/test-linux.sh`: 24 pass, and problem 6 still fails. The original build still builds (kernel 857 of 896 sectors).
+
+Not tested: Wi-Fi through `lkx-root` (searching, joining, saving a new network), brightness on a real screen or from Settings, a real restart or switching off, Debian's own `udhcpc` script, power during an installation.
+
 ## Progress
 
 - [x] 1. Debian in a VM (problems 3 to 7 still open)

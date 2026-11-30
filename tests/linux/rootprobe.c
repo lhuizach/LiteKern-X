@@ -140,8 +140,70 @@ static void damaged_checks(void)
           deb_call(K86_DEB_INSTALL, "", "a-new-choice-3", 1) == -EPERM && deb.state == K86_DEB_READY);
 }
 
+/* --- power, brightness and the network ------------------------------------------------------- */
+
+/* The test runs lkx-root without LKX_SYSTEMD, so it must refuse both. */
+static void machine_checks(void)
+{
+    check("no restart where Debian didn't start LiteKern X", rootlink_simple(ROOT_POWER, 1) != 0);
+    check("and no switching off", rootlink_simple(ROOT_POWER, 0) != 0);
+    /* The script reads what these wrote in its stand-in backlight. */
+    check("it sets the brightness", !rootlink_simple(ROOT_BRIGHTNESS, 60));
+    check("and never below 5%", !rootlink_simple(ROOT_BRIGHTNESS, -400));
+}
+
+static int net_call(struct rootlink_net *m, int op, const char *ssid, const char *password)
+{
+    memset(m, 0, sizeof(*m));
+    m->op = op;
+    snprintf(m->ssid, sizeof(m->ssid), "%s", ssid);
+    snprintf(m->password, sizeof(m->password), "%s", password);
+    return rootlink_net(m) ? -1000 : m->result;
+}
+
+/* Where lkx-root runs the network: one made-up card, and one saved network
+ * ("home") that the script put in lkx-root's file. */
+static void net_checks(void)
+{
+    static struct rootlink_net m;
+    sleep(2);
+    check("it says how the network is", !net_call(&m, ROOT_NET_STATUS, "", "") && m.status.wired != K86_NET_NONE &&
+                                        m.status.wifi == K86_NET_NONE);
+    check("no Wi-Fi to search", net_call(&m, ROOT_NET_SCAN, "", "") == -ENODEV);
+    check("no password with a line break in it",
+          net_call(&m, ROOT_NET_JOIN, "home", "pass\nword-1") == -EINVAL);
+    check("the saved passwords can't be read", open("/var/lib/lkx-net/wifi.txt", O_RDONLY) < 0 && errno == EACCES);
+    check("a saved network can be forgotten", !net_call(&m, ROOT_NET_FORGET, "home", ""));
+    check("only once", net_call(&m, ROOT_NET_FORGET, "home", "") == -ENOENT);
+    check("an unknown network request is refused", net_call(&m, 99, "", "") == -EINVAL);
+    check("the password doesn't come back from any", !m.password[0]);
+    sleep(4);                                   /* the script looks at udhcpc */
+}
+
+/* Also stands in for udhcpc, noting which signals it was started with held
+ * back. (Not a shell script: a shell lets them all through by itself.) */
+static int as_udhcpc(void)
+{
+    FILE *in = fopen("/proc/self/status", "r"), *out = fopen("/srv/udhcpc-mask", "w");
+    char line[256];
+    while (in && out && fgets(line, sizeof(line), in))
+        if (!strncmp(line, "SigBlk:", 7))
+            fputs(line, out);
+    if (out)
+        fclose(out);
+    sleep(20);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    const char *slash = strrchr(argv[0], '/');
+    if (!strcmp(slash ? slash + 1 : argv[0], "udhcpc"))
+        return as_udhcpc();
+    if (argc > 1 && !strcmp(argv[1], "net")) {
+        net_checks();
+        return fails != 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "damaged")) {
         damaged_checks();
         return fails != 0;
@@ -216,6 +278,7 @@ int main(int argc, char **argv)
     check("an unknown request gets no answer", rootlink_ask(&q, 0, 0, &a, 0) != 0);
     ssize_t n = send(atoi(getenv(ROOTLINK_ENV)), "rubbish", 7, 0);
     check("and after rubbish it still answers", n == 7 && !linuxuser_prepare("User", &u));
+    machine_checks();
     install_checks();
     return fails != 0;
 }

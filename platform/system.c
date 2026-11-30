@@ -5,6 +5,7 @@
 #include "kernel/pci.h"
 #ifdef LKX_WAYLAND
 #include "platform/debinstall.h"
+#include "platform/rootlink.h"
 #endif
 #include "kernel/pmm.h"
 #include "kernel/power.h"
@@ -190,6 +191,13 @@ static void __attribute__((noreturn)) power(int how, const char *what)
     if (getenv("LKX_SYSTEMD")) {
         kprintf("power: %s (through systemd)\n", what);
         sync();
+#ifdef LKX_WAYLAND
+        if (rootlink_active()) {
+            if (rootlink_simple(ROOT_POWER, how == RB_AUTOBOOT))
+                kprintf("power: lkx-root refused (%s)\n", what);
+            plat_exit(0);
+        }
+#endif
         pid_t pid = fork();
         if (!pid) {
             execl("/bin/systemctl", "systemctl", "--no-block",

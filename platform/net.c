@@ -27,6 +27,9 @@
 #include "kernel/settings.h"
 #include "kernel/timing.h"
 #include "platform/platform.h"
+#ifdef LKX_WAYLAND
+#include "platform/rootlink.h"
+#endif
 
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -401,10 +404,34 @@ static void save_known(void)
         kprintf("net: couldn't save the Wi-Fi networks\n");
 }
 
+/* --- a shell whose network is lkx-root's ----------------------------------------------------- */
+
+#ifdef LKX_WAYLAND
+static int by_root(void)
+{
+    return rootlink_active();           /* never in lkx-root itself */
+}
+
+/* One call there. kernel/net.h's result, or -ENODEV if nothing came back. */
+static int pass_on(struct rootlink_net *m, int op, const char *ssid, const char *password)
+{
+    m->op = op;
+    snprintf(m->ssid, sizeof(m->ssid), "%s", ssid);
+    snprintf(m->password, sizeof(m->password), "%s", password);
+    return rootlink_net(m) ? -ENODEV : m->result;
+}
+#else
+#define by_root() 0
+#endif
+
 /* --- start ---------------------------------------------------------------------------------- */
 
 void net_init(void)
 {
+    if (by_root()) {
+        kprintf("net: lkx-root's to run\n");
+        return;
+    }
     if (!getenv("LKX_TARGET") && !getenv("LKX_NETWORK")) {
         kprintf("net: the PC build leaves the PC's network alone\n");
         return;
@@ -648,6 +675,21 @@ void net_poll(void)
 void net_status(struct k86_net *out)
 {
     memset(out, 0, sizeof(*out));
+#ifdef LKX_WAYLAND
+    if (by_root()) {
+        /* Asked often (the top bar): at most twice a second. */
+        static struct k86_net last;
+        static uint32_t next;
+        if ((int32_t)(uptime_ms() - next) >= 0) {
+            static struct rootlink_net m;
+            if (!pass_on(&m, ROOT_NET_STATUS, "", ""))
+                last = m.status;
+            next = uptime_ms() + 500;
+        }
+        *out = last;
+        return;
+    }
+#endif
     if (!enabled)
         return;
     char ea[16], wa[16];
@@ -675,6 +717,15 @@ void net_status(struct k86_net *out)
 
 int net_scan(struct k86_wifi *out, int max)
 {
+#ifdef LKX_WAYLAND
+    if (by_root()) {
+        static struct rootlink_net m;
+        int n = pass_on(&m, ROOT_NET_SCAN, "", "");
+        for (int i = 0; i < n && i < max && i < K86_WIFI_MAX; i++)
+            out[i] = m.found[i];
+        return n;
+    }
+#endif
     if (!enabled || ctrl < 0)
         return -ENODEV;
     refresh_scan();
@@ -690,6 +741,14 @@ int net_scan(struct k86_wifi *out, int max)
 
 int net_join(const char *ssid, const char *password)
 {
+#ifdef LKX_WAYLAND
+    if (by_root()) {
+        static struct rootlink_net m;
+        if (strlen(ssid) >= sizeof(m.ssid) || strlen(password) >= sizeof(m.password))
+            return -EINVAL;
+        return pass_on(&m, ROOT_NET_JOIN, ssid, password);
+    }
+#endif
     if (!enabled || ctrl < 0)
         return -ENODEV;
     /* No password for a network it remembers: the one it has (Settings'
@@ -719,6 +778,14 @@ int net_join(const char *ssid, const char *password)
 
 int net_forget(const char *ssid)
 {
+#ifdef LKX_WAYLAND
+    if (by_root()) {
+        static struct rootlink_net m;
+        if (strlen(ssid) >= sizeof(m.ssid))
+            return -ENOENT;
+        return pass_on(&m, ROOT_NET_FORGET, ssid, "");
+    }
+#endif
     if (!enabled)
         return -ENODEV;
     wpa_remove(ssid);

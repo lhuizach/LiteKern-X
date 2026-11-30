@@ -89,36 +89,62 @@ int rootlink_ask(const struct rootlink_request *q, const int *fds, int nfds, str
     return err;
 }
 
-int rootlink_deb(const char *name, int admin, struct k86_deb *d)
+/* A request whose data doesn't fit in it: `size` bytes of `out` wait on the
+ * answer socket for lkx-root, and `in_size` come back into `in`. 0, or -1. */
+static int exchange(const struct rootlink_request *q, const void *out, size_t size, void *in, size_t in_size)
 {
-    struct rootlink_request q = { .op = ROOT_DEB, .arg = admin };
-    if (!rootlink_active() || strlen(name) >= sizeof(q.name))
-        return -EPERM;
-    strcpy(q.name, name);
     int pair[2];
-    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair))
-        return -EIO;
+    if (!rootlink_active() || socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair))
+        return -1;
     /* Opening a package copies it first, which can take a while. */
     struct timeval t = { .tv_sec = ANSWER_S };
     setsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &t, sizeof(t));
-    static struct rootlink_deb_answer a;
     ssize_t n = -1;
-    if (send(pair[0], d, sizeof(*d), MSG_NOSIGNAL) == (ssize_t)sizeof(*d) && !send_request(&q, &pair[1], 1)) {
+    if (send(pair[0], out, size, MSG_NOSIGNAL) == (ssize_t)size && !send_request(q, &pair[1], 1)) {
         close(pair[1]);
         pair[1] = -1;
-        while ((n = recv(pair[0], &a, sizeof(a), 0)) < 0 && errno == EINTR)
+        while ((n = recv(pair[0], in, in_size, 0)) < 0 && errno == EINTR)
             ;
     }
-    explicit_bzero(d->password, sizeof(d->password));
     close(pair[0]);
     if (pair[1] >= 0)
         close(pair[1]);
-    if (n != (ssize_t)sizeof(a)) {
-        kprintf("rootlink: no answer about a package\n");
+    if (n != (ssize_t)in_size)
+        kprintf("rootlink: no answer to request %d\n", q->op);
+    return n == (ssize_t)in_size ? 0 : -1;
+}
+
+int rootlink_deb(const char *name, int admin, struct k86_deb *d)
+{
+    struct rootlink_request q = { .op = ROOT_DEB, .arg = admin };
+    if (strlen(name) >= sizeof(q.name))
+        return -EPERM;
+    strcpy(q.name, name);
+    static struct rootlink_deb_answer a;
+    int err = exchange(&q, d, sizeof(*d), &a, sizeof(a));
+    explicit_bzero(d->password, sizeof(d->password));
+    if (err)
         return -EIO;
-    }
     *d = a.deb;
     return a.result;
+}
+
+int rootlink_net(struct rootlink_net *m)
+{
+    struct rootlink_request q = { .op = ROOT_NET };
+    static struct rootlink_net back;
+    int err = exchange(&q, m, sizeof(*m), &back, sizeof(back));
+    explicit_bzero(m->password, sizeof(m->password));
+    if (!err)
+        *m = back;
+    return err;
+}
+
+int rootlink_simple(int op, int arg)
+{
+    struct rootlink_request q = { .op = op, .arg = arg };
+    struct rootlink_answer a;
+    return rootlink_ask(&q, 0, 0, &a, 0) || a.result ? -1 : 0;
 }
 
 int rootlink_installing(void)
