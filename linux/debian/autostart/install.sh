@@ -5,7 +5,13 @@
 #   sh linux/debian/autostart/install.sh DISK.img
 #
 # The keyboard is US QWERTY; for French AZERTY, put KEYBOARD=azerty before "sh".
-# Run again, it keeps the layout already installed unless KEYBOARD says another.
+# If LiteKern X can't start, Debian's login appears (FALLBACK=login), or only
+# the log, for a computer nobody has a password on (FALLBACK=screen).
+# Run again, it keeps both choices unless they're given again. Run again too
+# after building: what runs is a copy, in /usr/local/lib/litekernx.
+#
+# The desktop runs as the account "litekern", not as root (docs/DEBIAN-PLAN.md,
+# "Taking the shell off root").
 #
 # DISK.img becomes LiteKern X's disk (its files, users and settings), copied to
 # /var/lib/lkx-desktop/disk.img. A disk already there is kept, never replaced.
@@ -15,9 +21,47 @@
 set -eu
 
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
+here=$repo/linux/debian/autostart
+build=$repo/build-linux-wayland
+lib=/usr/local/lib/litekernx
 dir=/var/lib/lkx-desktop
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
-[ -x "$repo/build-linux-wayland/lkx-shell" ] || { echo "build it first (WAYLAND=1)" >&2; exit 1; }
+for f in lkx-shell lkx-root lkx-xwayland; do
+    [ -x "$build/$f" ] || { echo "build it first (WAYLAND=1): no $f" >&2; exit 1; }
+done
+
+service=/etc/systemd/system/litekernx.service
+keyboard=${KEYBOARD:-$(sed -n 's/^ExecStart=.*--keyboard \([a-z]*\).*/\1/p' "$service" 2>/dev/null || true)}
+keyboard=${keyboard:-qwerty}
+case $keyboard in azerty|qwerty) ;; *) echo "KEYBOARD is azerty or qwerty" >&2; exit 1 ;; esac
+fallback=${FALLBACK:-}
+if [ -z "$fallback" ] && grep -q '^OnFailure=litekernx-failed' "$service" 2>/dev/null; then
+    fallback=screen
+fi
+case ${fallback:-login} in
+    login)  onfailure=getty@tty1.service ;;
+    screen) onfailure=litekernx-failed.service ;;
+    *) echo "FALLBACK is login or screen" >&2; exit 1 ;;
+esac
+
+# The desktop's account: no password, no home, nothing to log in to.
+id litekern >/dev/null 2>&1 ||
+    useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin litekern
+
+# What runs: a copy only root can change, as lkx-root must never run a program
+# someone else can, in folders the desktop's account can read.
+rm -rf "$lib.new"
+install -d -m 755 "$lib.new"
+cp "$build/lkx-shell" "$build/lkx-root" "$build/lkx-xwayland" "$lib.new/"
+cp -R "$build/apps" "$lib.new/"
+find "$lib.new" -name '*.[od]' -type f -delete
+tr -d '\r' < "$here/failed.sh" > "$lib.new/failed.sh"
+chown -R 0:0 "$lib.new"
+chmod -R u=rwX,go=rX "$lib.new"
+rm -rf "$lib.old"
+[ ! -e "$lib" ] || mv "$lib" "$lib.old"
+mv "$lib.new" "$lib"
+rm -rf "$lib.old"
 
 install -d -m 700 "$dir"
 if [ -e "$dir/disk.img" ]; then
@@ -28,16 +72,18 @@ else
     chmod 600 "$dir/disk.img.new"
     mv "$dir/disk.img.new" "$dir/disk.img"
 fi
+# The disk is the desktop's own now.
+chown litekern:litekern "$dir" "$dir/disk.img"
+chmod 700 "$dir"
+chmod 600 "$dir/disk.img"
 
-service=/etc/systemd/system/litekernx.service
-keyboard=${KEYBOARD:-$(sed -n 's/^ExecStart=.*--keyboard \([a-z]*\).*/\1/p' "$service" 2>/dev/null || true)}
-keyboard=${keyboard:-qwerty}
-case $keyboard in azerty|qwerty) ;; *) echo "KEYBOARD is azerty or qwerty" >&2; exit 1 ;; esac
-sed -e "s|@REPO@|$repo|g" -e "s|@KEYBOARD@|$keyboard|g" "$repo/linux/debian/autostart/litekernx.service" |
-    tr -d '\r' > "$service"
+for unit in litekernx.service litekernx-failed.service; do
+    sed -e "s|@APPS@|$lib|g" -e "s|@KEYBOARD@|$keyboard|g" -e "s|@ONFAILURE@|$onfailure|g" "$here/$unit" |
+        tr -d '\r' > "/etc/systemd/system/$unit"
+done
 systemctl daemon-reload
 systemctl enable litekernx.service
-systemctl disable getty@tty1.service     # still started if LiteKern X fails
+systemctl disable getty@tty1.service     # (FALLBACK=login: still started if LiteKern X fails)
 
 # No boot menu and few messages. Hold Shift, or tap Esc, to get the menu.
 grub=/etc/default/grub

@@ -12,8 +12,10 @@
 # It writes only to OUT.img, through a loop device. It never writes to a real
 # disk or stick: flashing is a separate step, done by whoever owns the stick.
 #
-# It is a TEST image: the shell runs as root, and if it can't stay running, the
-# screen shows a root command line with no password.
+# The desktop runs without root (docs/DEBIAN-PLAN.md, "Taking the shell off
+# root"). No account has a password and there's no SSH server: if it can't stay
+# running, the screen shows its log and nothing more. The stick isn't
+# encrypted, so whoever holds it holds what's on it.
 set -eu
 
 out=${1:-}
@@ -105,9 +107,12 @@ chmod -R go-w "$dest"
 
 [ -e "$root/etc/default/grub" ] || cp "$root/usr/share/grub/default/grub" "$root/etc/default/grub"
 cp "$work/disk/litekernx.img" "$root/root/first-disk.img"
-inside KEYBOARD="$keyboard" sh /opt/litekernx/linux/debian/autostart/install.sh /root/first-disk.img
-inside sh /opt/litekernx/linux/debian/bootsplash/install.sh      # keeps that layout
+# FALLBACK=screen: nobody has a password, so a failed start shows the log and
+# offers no login (to anyone).
+inside KEYBOARD="$keyboard" FALLBACK=screen sh /opt/litekernx/linux/debian/autostart/install.sh /root/first-disk.img
+inside sh /opt/litekernx/linux/debian/bootsplash/install.sh      # keeps both choices
 rm "$root/root/first-disk.img"
+rm -rf "$dest/build-linux-wayland"      # installed: in /usr/local/lib/litekernx
 
 # On the stick, LiteKern X runs the network (Settings, Network), so Debian's
 # own Wi-Fi service stays off. Before the shell starts: the network cards'
@@ -127,15 +132,6 @@ inside systemctl mask wpa_supplicant.service
 # The price: power lost or the computer forced off during an installation is
 # likelier to leave the system broken.
 echo force-unsafe-io > "$root/etc/dpkg/dpkg.cfg.d/litekernx-usb"
-
-# No password is set for anyone. So that a failed start can be looked into,
-# Debian's console (shown only then) signs in by itself. Test image only.
-install -d "$root/etc/systemd/system/getty@tty1.service.d"
-cat > "$root/etc/systemd/system/getty@tty1.service.d/litekernx-test.conf" <<'EOF'
-[Service]
-ExecStart=
-ExecStart=-/sbin/agetty --autologin root --noclear %I $TERM
-EOF
 
 # For a PC's BIOS, which the Eee PC has: in the image's first sectors.
 grub-install --target=i386-pc --boot-directory="$root/boot" "$loop"

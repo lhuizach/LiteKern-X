@@ -1,0 +1,20 @@
+# What the screen shows when LiteKern X can't stay running and there's no login
+# to fall back to (install.sh, FALLBACK=screen): why, and nothing to type into.
+[Unit]
+Description=LiteKern X could not start
+Conflicts=getty@tty1.service
+After=plymouth-quit.service
+
+[Service]
+Type=oneshot
+ExecStartPre=-/usr/bin/plymouth quit
+# lkx-root leaves the console as it found it; if it was killed, this does.
+ExecStartPre=-@APPS@/lkx-root --text-console /dev/tty1
+ExecStart=/bin/sh @APPS@/failed.sh
+StandardInput=null
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+# (No TTYVTDisallocate: it clears the screen again as this ends.)
+RemainAfterExit=yes
+ExecStartPost=-/usr/bin/chvt 1

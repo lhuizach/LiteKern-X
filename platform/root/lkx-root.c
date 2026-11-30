@@ -1,7 +1,11 @@
 /* LiteKern X on Debian — the root program an unprivileged shell works through
  * (platform/rootlink.h; docs/DEBIAN-PLAN.md, "Taking the shell off root").
  *
- *   lkx-root [--user NAME [--groups a,b]] -- /path/lkx-shell ARGS...
+ *   lkx-root [--console /dev/tty1] [--user NAME [--groups a,b]] -- /path/lkx-shell ARGS...
+ *   lkx-root --text-console /dev/tty1      a console left in graphics mode: text again
+ *
+ * --console: the text console behind the desktop, which it stops from drawing
+ * (the shell may not), and gives back when it ends.
  *
  * It starts the shell as NAME (without --user: as itself) with a socket, then
  * does only what a request on it asks, from a fixed list. The shell is not
@@ -22,6 +26,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <linux/kd.h>
 #include <poll.h>
 #include <pthread.h>
 #include <pwd.h>
@@ -30,6 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
@@ -575,20 +581,35 @@ static void unblock_all(void)
     sigprocmask(SIG_SETMASK, &none, 0);
 }
 
+/* KD_GRAPHICS or KD_TEXT. 0, or -1. */
+static int console_mode(const char *path, int mode)
+{
+    int fd = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    int err = ioctl(fd, KDSETMODE, mode);
+    close(fd);
+    return err ? -1 : 0;
+}
+
 int main(int argc, char **argv)
 {
-    const char *user = 0, *groups = 0;
+    const char *user = 0, *groups = 0, *console = 0;
+    if (argc == 3 && !strcmp(argv[1], "--text-console"))
+        return console_mode(argv[2], KD_TEXT) ? 1 : 0;
     int i = 1;
     for (; i + 1 < argc && strcmp(argv[i], "--"); i += 2) {
         if (!strcmp(argv[i], "--user"))
             user = argv[i + 1];
+        else if (!strcmp(argv[i], "--console"))
+            console = argv[i + 1];
         else if (!strcmp(argv[i], "--groups"))
             groups = argv[i + 1];
         else
             break;
     }
     if (i + 1 >= argc || strcmp(argv[i], "--") || geteuid()) {
-        fprintf(stderr, "usage (as root): lkx-root [--user NAME [--groups a,b]] -- lkx-shell ...\n");
+        fprintf(stderr, "usage (as root): lkx-root [--console TTY] [--user NAME [--groups a,b]] -- lkx-shell ...\n");
         return 2;
     }
     char **command = argv + i + 1;
@@ -615,6 +636,9 @@ int main(int argc, char **argv)
     int signals = signalfd(-1, &mask, SFD_CLOEXEC | SFD_NONBLOCK);
     if (signals < 0 || socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, channel))
         return 1;
+    if (console && console_mode(console, KD_GRAPHICS))
+        kprintf("couldn't set %s to graphics\n", console);
+    pid_t self = getpid();
     shell = fork();
     if (!shell) {
         close(channel[0]);
@@ -626,6 +650,11 @@ int main(int argc, char **argv)
         snprintf(number, sizeof(number), "%d", fd);
         if (setenv(ROOTLINK_ENV, number, 1) || (user && become_shell_user(user, groups)))
             _exit(126);
+        /* If this program dies, so does the shell: it would be left holding the
+         * screen with nobody to ask. (Set after the change of user, which
+         * clears it.) */
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != self)
+            _exit(126);
         execv(command[0], command);
         _exit(127);
     }
@@ -635,6 +664,7 @@ int main(int argc, char **argv)
     kprintf("the shell runs as %s\n", user ? user : "root");
     net_init();                         /* only where the network is LiteKern X's (LKX_NETWORK) */
 
+    int stopping = 0;                   /* asked to stop (systemd): not a failure */
     struct pollfd p[2] = { { signals, POLLIN, 0 }, { channel[0], POLLIN, 0 } };
     for (;;) {
         debinstall_poll();              /* the checking's next step, the installing's end */
@@ -643,8 +673,10 @@ int main(int argc, char **argv)
             break;
         struct signalfd_siginfo s;
         while (read(signals, &s, sizeof(s)) == (ssize_t)sizeof(s))
-            if (s.ssi_signo == SIGTERM || s.ssi_signo == SIGINT)
+            if (s.ssi_signo == SIGTERM || s.ssi_signo == SIGINT) {
+                stopping = 1;
                 kill(shell, SIGTERM);
+            }
         if (p[1].revents && serve(channel[0], starter))
             p[1].fd = -1;               /* the shell closed it: wait for its end */
         int status = collect();
@@ -655,7 +687,9 @@ int main(int argc, char **argv)
                 debinstall_poll();
             }
             linuxuser_end_all();        /* nothing of a gone shell's carries on */
-            return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+            if (console)
+                console_mode(console, KD_TEXT);
+            return stopping ? 0 : WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
         }
     }
     kill(shell, SIGKILL);

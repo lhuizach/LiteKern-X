@@ -546,6 +546,23 @@ Tested in the VM: `tests/linux/test-root.sh`, now 60 checks, all pass three time
 
 Not tested: Wi-Fi through `lkx-root` (searching, joining, saving a new network), brightness on a real screen or from Settings, a real restart or switching off, Debian's own `udhcpc` script, power during an installation.
 
+#### Part 4: the desktop without root (30 Nov 2026)
+
+`linux/debian/autostart/install.sh` now sets Debian up this way, in the VM and on the USB image:
+
+- The shell runs as the account `litekern` (no password, no login) with the `video` and `input` groups, started by `lkx-root`. Its disk, `/var/lib/lkx-desktop/disk.img`, is that account's alone.
+- What runs is a copy in `/usr/local/lib/litekernx` that only root can change. **After building, run `install.sh` again** (it keeps the disk, keyboard and fallback), then restart the service.
+- `lkx-root --console` puts tty1 in graphics mode, which the shell may not, and gives it back. If `lkx-root` dies, the shell is killed with it. A stop that was asked for is not reported as a failure.
+- If LiteKern X can't stay running: Debian's login (`FALLBACK=login`, the VM), or **on the USB image a screen with the log and nothing to type into** (`FALLBACK=screen`, `litekernx-failed.service`). The password-free root console is gone. So there's no way into the stick to repair it, or to reset a forgotten install password: flash it again. Whoever holds the stick can still read or change it, from another computer or from GRUB's menu.
+
+The owner's VM was switched, keeping a way back: `/var/lib/lkx-desktop/disk.img.before-offroot` (root only) and `/root/litekernx.service.before-offroot`; the older service runs the shell as root from `/root/lkx/build-linux-wayland`. The USB image was updated in place; the one before is `build/litekernx-debian-usb.before-offroot.img`.
+
+Tested in the VM, on its real screen: the switch and a reboot into the lock screen; a deliberately broken start showing the failure screen (the first try left the screen black: a setting cleared it, since removed); stopping the service (inactive, nothing triggered); `lkx-root` killed outright (its shell died, both came back); a real Restart and Shut Down chosen in a hidden desktop on a test disk, through the installed `lkx-root` and systemd. The USB image in a temporary VM: desktop without root, AZERTY, a wired address through Debian's `udhcpc`. That run showed a stop counted as a failure; it was fixed and checked in the VM, then only the new `lkx-root` was put into the image, which wasn't started again.
+
+With the finished code, in the VM: all 60 checks of `tests/linux/test-root.sh` passed. `tests/linux/test-linux.sh` passed 24 checks and failed the known one ("a maximised window's tabs and buttons are in the top bar, and work there"). Afterwards the desktop was running, `lkx-root` as root and `lkx-shell` as `litekern`.
+
+Not tested: using the desktop without root by hand (the VM's lock screen needs the owner's password), the failure screen on the image, Eee PC hardware (screen, touchpad, Wi-Fi, brightness, battery), and `make-image.sh` run from the start.
+
 ## Progress
 
 - [x] 1. Debian in a VM (problems 3 to 7 still open)
