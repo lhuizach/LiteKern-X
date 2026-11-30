@@ -22,6 +22,9 @@
  * in the app's turn (closing one is animated, which mustn't happen inside
  * a callback). */
 #include "platform/wayland/wayland.h"
+#include "platform/applaunch.h"
+#include "platform/rootlink.h"
+#include "kernel/users.h"
 #include "kernel/desktop.h"
 #include "platform/desktopapps.h"
 #include "kernel/keymap.h"
@@ -134,7 +137,6 @@ static struct wl_display *display;
 static struct wlr_renderer *renderer;
 static struct wlr_seat *seat;
 static struct wlr_compositor *compositor;
-static const char *app_display;         /* DISPLAY for the app being started */
 /* X11 apps' parts (xwindows.inc, included below). */
 static int main_held(struct wlapp *a);
 static int xpopups(struct shell_popup *list, int n);
@@ -1112,7 +1114,7 @@ static void close_asked(struct wlapp *a, struct top *t)
         wlr_xdg_toplevel_send_close(t->xdg);
         wlr_xdg_surface_ping(t->xdg);
     } else if (!a->close_at) {
-        kill(a->pid, SIGTERM);          /* no window yet to ask */
+        linuxapp_kill(a->pid, SIGTERM); /* no window yet to ask */
         a->close_at = now_ms() + CLOSE_MS;
     }
 }
@@ -1212,20 +1214,19 @@ int wlapp_turn(struct wlapp *a)
         if (t->used && t->hung) {
             t->hung = 0;
             kprintf("wayland: it stopped answering: stopped\n");
-            kill(a->pid, SIGKILL);
+            linuxapp_kill(a->pid, SIGKILL);
         }
     }
     wl_display_flush_clients(display);
 
     /* Gone? Looked at without waiting for it: platform/lkx.c does that. */
-    siginfo_t info = { 0 };
-    if (!waitid(P_PID, (id_t)a->pid, &info, WEXITED | WNOHANG | WNOWAIT) && info.si_pid == a->pid)
+    if (linuxapp_exited(a->pid))
         return 1;
     uint32_t t = now_ms();
     if ((a->close_at && (int32_t)(t - a->close_at) >= 0) ||
         (a->gone_at && (int32_t)(t - a->gone_at) >= 0)) {
         kprintf("wayland: it didn't end: stopped\n");
-        kill(a->pid, SIGKILL);
+        linuxapp_kill(a->pid, SIGKILL);
         a->close_at = a->gone_at = t + 100;
     }
     return 0;
@@ -1318,59 +1319,6 @@ static void on_client_gone(struct wl_listener *l, void *data)
     a->gone_at = now_ms() + GONE_MS;
 }
 
-/* In the new process: the app, as `as` and with nothing of the shell's. */
-static void run(const char *command, int fd, const struct linuxuser *as)
-{
-    if (fd == 3)
-        fcntl(fd, F_SETFD, 0);          /* dup2 onto itself wouldn't clear CLOEXEC */
-    else
-        dup2(fd, 3);
-    /* The shell's own input and output may be root's console or its log. */
-    int null = open("/dev/null", O_RDWR);
-    if (null < 0)
-        _exit(126);
-    dup2(null, 0), dup2(null, 1), dup2(null, 2);
-    /* Nothing else of the shell's: it holds the disk open (everyone's files
-     * and password hashes) and the screen. */
-    for (long n = 4, max = sysconf(_SC_OPEN_MAX); n < max; n++)
-        close((int)n);
-    sigset_t none;
-    sigemptyset(&none);
-    sigprocmask(SIG_SETMASK, &none, 0);
-    for (int s = 1; s < 32; s++)
-        signal(s, SIG_DFL);             /* ignored ones would stay ignored */
-    if (linuxuser_become(as) || (chdir(as->home) && chdir("/")))
-        _exit(126);
-    /* An environment of its own: nothing the shell was started with. */
-    clearenv();
-    setenv("WAYLAND_SOCKET", "3", 1);
-    setenv("HOME", as->home, 1);
-    setenv("USER", as->account, 1);
-    setenv("LOGNAME", as->account, 1);
-    setenv("SHELL", "/bin/bash", 1);
-    setenv("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games", 1);
-    setenv("LANG", "C.UTF-8", 1);       /* a terminal needs UTF-8 */
-    setenv("XDG_RUNTIME_DIR", as->runtime, 1);
-    setenv("GDK_BACKEND", "wayland,x11", 1);   /* X11 only if it can't do Wayland */
-    if (app_display)
-        setenv("DISPLAY", app_display, 1);
-    setenv("NO_AT_BRIDGE", "1", 1);     /* no accessibility service to look for */
-    /* The program and its options (no shell): each word ended by DESKTOPAPPS_END,
-     * so that one may hold a space (platform/desktopapps.h), or else split at
-     * spaces. */
-    const char *between = strchr(command, DESKTOPAPPS_END) ? (const char[]){ DESKTOPAPPS_END, 0 } : " ";
-    static char words[256];
-    char *argv[16];
-    int n = 0;
-    snprintf(words, sizeof(words), "%s", command);
-    for (char *s = strtok(words, between); s && n < 15; s = strtok(0, between))
-        argv[n++] = s;
-    argv[n] = 0;
-    if (n)
-        execv(argv[0], argv);
-    _exit(127);
-}
-
 struct wlapp *wlapp_start(struct wm_window *w, const char *command, const struct linuxuser *as, int *pid)
 {
     if (start_compositor())
@@ -1392,10 +1340,16 @@ struct wlapp *wlapp_start(struct wm_window *w, const char *command, const struct
     a->client_gone.notify = on_client_gone;
     wl_client_add_destroy_listener(a->client, &a->client_gone);
     a->started = now_ms();
-    app_display = x_display(as);
-    a->pid = fork();
-    if (!a->pid)
-        run(command, sv[1], as);
+    const char *x = x_display(as);
+    if (rootlink_active()) {
+        /* lkx-root starts it, as the logged-in user's account. */
+        const struct user *who = users_get(users_current());
+        a->pid = who ? rootlink_spawn(who->name, command, x, sv[1]) : -1;
+    } else {
+        a->pid = fork();
+        if (!a->pid)
+            applaunch_exec(command, sv[1], as, x);
+    }
     close(sv[1]);
     if (a->pid < 0) {
         wl_client_destroy(a->client);

@@ -12,6 +12,7 @@
 #include "platform/linuxfiles.h"
 #include "platform/linuxuser.h"
 #include "platform/platform.h"
+#include "platform/rootlink.h"
 #include "kernel/printk.h"
 #include "kernel/users.h"
 
@@ -28,7 +29,7 @@
 
 #define WAIT_MS 3000            /* the desktop waits: longer than this and it gives up */
 #define LIST_MAX 4096
-#define REPLY_FD 3
+#define REPLY_FD LINUXFILES_REPLY_FD
 
 /* --- the process that reads (as the user) ----------------------------------------------------------- */
 
@@ -146,6 +147,20 @@ static void do_read(int dir, const char *name, uint32_t len)
     answer(0);
 }
 
+void linuxfiles_serve(int list, const char *home, const char *path, const char *name, uint32_t len)
+{
+    int dir = open_folder(home, path);
+    if (dir < 0)
+        answer(dir);
+    else if (list)
+        do_list(dir, len < LIST_MAX ? len : LIST_MAX);
+    else
+        do_read(dir, name, len);
+    _exit(0);
+}
+
+#ifndef LKX_ROOT_PROGRAM               /* lkx-root has the reading side only */
+
 /* --- the shell's side ------------------------------------------------------------------------------- */
 
 static long long now_ms(void)
@@ -177,16 +192,39 @@ static int receive(int fd, void *data, size_t n, long long until)
     return 0;
 }
 
-/* Start the reading process: the pipe to hear it on, or a negative error.
- * In the new process it returns 0 with *child 0. */
-static int start(struct linuxuser *as, pid_t *child)
+/* Start the reading process, ours or lkx-root's: the pipe to hear it on, or a
+ * negative error. */
+static int start(int list, const char *path, const char *name, uint32_t len, pid_t *child)
 {
     const struct user *who = users_get(users_current());
-    if (!plat_disk_private() || !who || linuxuser_prepare(who->name, as))
+    struct linuxuser as;
+    if (!plat_disk_private() || !who)
         return -EACCES;
+    int by_root = rootlink_active();
+    struct rootlink_request q = { .op = ROOT_FILES, .arg = list ? ROOT_FILES_LIST : ROOT_FILES_READ, .len = len };
+    if (by_root) {
+        if (strlen(who->name) >= sizeof(q.name) || strlen(path) >= sizeof(q.text) || strlen(name) >= sizeof(q.more))
+            return -EINVAL;
+        strcpy(q.name, who->name);
+        strcpy(q.text, path);
+        strcpy(q.more, name);
+    } else if (linuxuser_prepare(who->name, &as)) {
+        return -EACCES;
+    }
     int ends[2];
     if (pipe(ends))
         return -EIO;
+    if (by_root) {
+        struct rootlink_answer a;
+        int err = rootlink_ask(&q, &ends[1], 1, &a, 0) || a.result;
+        close(ends[1]);
+        *child = -1;
+        if (err) {
+            close(ends[0]);
+            return -EACCES;
+        }
+        return ends[0];
+    }
     *child = fork();
     if (*child < 0) {
         close(ends[0]);
@@ -205,9 +243,9 @@ static int start(struct linuxuser *as, pid_t *child)
             if (fd != REPLY_FD)
                 close(fd);
         signal(SIGPIPE, SIG_DFL);
-        if (linuxuser_become(as))
+        if (linuxuser_become(&as))
             _exit(1);
-        return 0;
+        linuxfiles_serve(list, as.home, path, name, len);
     }
     return ends[0];
 }
@@ -215,6 +253,8 @@ static int start(struct linuxuser *as, pid_t *child)
 static void finish(int fd, pid_t child)
 {
     close(fd);
+    if (child <= 0)                     /* lkx-root's: it ends and collects it */
+        return;
     kill(child, SIGKILL);               /* done, or no use waiting for */
     while (waitpid(child, 0, 0) < 0 && errno == EINTR)
         ;
@@ -222,21 +262,12 @@ static void finish(int fd, pid_t child)
 
 int linuxfiles_list(const char *path, struct k86_dirent *out, uint32_t max)
 {
-    struct linuxuser as;
     pid_t child;
     if (max > LIST_MAX)
         max = LIST_MAX;
-    int fd = start(&as, &child);
+    int fd = start(1, path, "", max, &child);
     if (fd < 0)
         return fd;
-    if (!child) {
-        int dir = open_folder(as.home, path);
-        if (dir < 0)
-            answer(dir);
-        else
-            do_list(dir, max);
-        _exit(0);
-    }
     long long until = now_ms() + WAIT_MS;
     int total = -EIO;
     if (!receive(fd, &total, sizeof(total), until) && total > 0) {
@@ -255,19 +286,10 @@ int linuxfiles_list(const char *path, struct k86_dirent *out, uint32_t max)
 
 int linuxfiles_read(const char *path, const char *name, void *buf, uint32_t len)
 {
-    struct linuxuser as;
     pid_t child;
-    int fd = start(&as, &child);
+    int fd = start(0, path, name, len, &child);
     if (fd < 0)
         return fd;
-    if (!child) {
-        int dir = open_folder(as.home, path);
-        if (dir < 0)
-            answer(dir);
-        else
-            do_read(dir, name, len);
-        _exit(0);
-    }
     long long until = now_ms() + WAIT_MS;
     uint32_t got = 0;
     int result = -EIO;
@@ -293,19 +315,10 @@ int linuxfiles_read(const char *path, const char *name, void *buf, uint32_t len)
 
 int linuxfiles_copy(const char *path, const char *name, int fd, uint32_t max)
 {
-    struct linuxuser as;
     pid_t child;
-    int from = start(&as, &child);
+    int from = start(0, path, name, max + 1, &child);   /* one more, to know it's too big */
     if (from < 0)
         return from;
-    if (!child) {
-        int dir = open_folder(as.home, path);
-        if (dir < 0)
-            answer(dir);
-        else
-            do_read(dir, name, max + 1);        /* one more, to know it's too big */
-        _exit(0);
-    }
     long long until = now_ms() + COPY_MS;
     static char piece[16384];
     uint32_t got = 0;
@@ -334,4 +347,5 @@ int linuxfiles_copy(const char *path, const char *name, int fd, uint32_t max)
     return result;
 }
 
+#endif /* !LKX_ROOT_PROGRAM */
 #endif

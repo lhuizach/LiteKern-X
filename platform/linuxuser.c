@@ -4,6 +4,7 @@
 
 #define _GNU_SOURCE                     /* setresuid, setgroups */
 #include "platform/linuxuser.h"
+#include "platform/rootlink.h"
 #include "kernel/printk.h"
 
 #include <errno.h>
@@ -129,10 +130,30 @@ static int folder(const char *path, uint32_t owner, mode_t mode)
     return lchown(path, owner, owner) || chmod(path, mode) ? -1 : 0;
 }
 
+/* --- asked of lkx-root, by a shell that isn't root (platform/rootlink.h) -------------------------- */
+
+static int asked(int op, const char *name, const char *text, int arg, struct linuxuser *out)
+{
+    struct rootlink_request q = { .op = op, .arg = arg };
+    if (strlen(name) >= sizeof(q.name) || (text && strlen(text) >= sizeof(q.text)))
+        return -1;
+    strcpy(q.name, name);
+    if (text)
+        strcpy(q.text, text);
+    struct rootlink_answer a;
+    if (rootlink_ask(&q, 0, 0, &a, 0) || a.result)
+        return -1;
+    if (out)
+        *out = a.user;
+    return 0;
+}
+
 /* --- for the apps --------------------------------------------------------------------------------- */
 
 int linuxuser_prepare(const char *name, struct linuxuser *out)
 {
+    if (rootlink_active())
+        return asked(ROOT_PREPARE, name, 0, 0, out);
     if (geteuid()) {
         kprintf("linux users: the shell isn't root, so it can't switch to a user's account\n");
         return -1;
@@ -230,6 +251,10 @@ static void end_uid(uint32_t uid)
 
 void linuxuser_end(const char *name)
 {
+    if (rootlink_active()) {
+        asked(ROOT_END, name, 0, 0, 0);
+        return;
+    }
     if (geteuid() || load())
         return;
     struct id *id = find(name);
@@ -239,6 +264,10 @@ void linuxuser_end(const char *name)
 
 void linuxuser_end_all(void)
 {
+    if (rootlink_active()) {
+        asked(ROOT_END_ALL, "", 0, 0, 0);
+        return;
+    }
     if (geteuid() || load())
         return;
     for (int i = 0; i < nids; i++)
@@ -249,6 +278,10 @@ void linuxuser_end_all(void)
 
 void linuxuser_renamed(const char *old_name, const char *new_name)
 {
+    if (rootlink_active()) {
+        asked(ROOT_RENAMED, old_name, new_name, 0, 0);
+        return;
+    }
     if (geteuid() || load())
         return;
     struct id *id = find(old_name);
@@ -264,6 +297,10 @@ void linuxuser_renamed(const char *old_name, const char *new_name)
 
 void linuxuser_removed(const char *name, int delete_files)
 {
+    if (rootlink_active()) {
+        asked(ROOT_REMOVED, name, 0, delete_files, 0);
+        return;
+    }
     if (geteuid() || load())
         return;
     struct id *id = find(name);

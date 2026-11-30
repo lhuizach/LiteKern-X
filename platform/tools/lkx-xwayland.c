@@ -7,6 +7,8 @@
  * all), becomes the logged-in user's Linux account (LKX_X_UID), and only
  * then runs the real one. If anything is amiss, nothing is run. */
 #define _GNU_SOURCE
+#include "platform/rootlink.h"
+
 #include <fcntl.h>
 #include <grp.h>
 #include <pwd.h>
@@ -21,6 +23,50 @@
 #define UID_FIRST 2000000000u       /* platform/linuxuser.c's accounts */
 #define UID_COUNT 1000u
 #define KEPT 16
+
+void kprintf(const char *fmt, ...)      /* rootlink.c's: this has nowhere to log */
+{
+    (void)fmt;
+}
+
+/* A shell that isn't root can't become the account: lkx-root runs this program
+ * again, as root, with the same files at the same numbers. It answers once the
+ * server is ready, and then wlroots' waiting process gets its signal. */
+static int ask_root(unsigned long uid, int argc, char **argv, const int *keep, int nkeep)
+{
+    struct rootlink_request q = { .op = ROOT_XWAYLAND, .uid = (uint32_t)uid };
+    int fds[ROOTLINK_FDS];
+    for (int k = 0; k < nkeep; k++) {
+        int seen = 0;
+        for (int i = 0; i < q.nfds && !seen; i++)
+            seen = q.nums[i] == keep[k];
+        if (seen)
+            continue;
+        if (q.nfds == ROOTLINK_FDS - 1)
+            return 126;
+        fds[q.nfds] = keep[k];
+        q.nums[q.nfds++] = keep[k];
+    }
+    size_t used = 0;
+    for (int i = 0; i < argc; i++) {
+        size_t n = strlen(argv[i]) + 1;
+        if (used + n >= sizeof(q.text))
+            return 126;
+        memcpy(q.text + used, argv[i], n);
+        used += n;
+        q.nargs++;
+    }
+    struct rootlink_answer a;
+    int answer;
+    if (rootlink_ask(&q, fds, q.nfds, &a, &answer))
+        return 126;                     /* it ended before it was ready */
+    for (int k = 0; k < nkeep; k++)
+        close(keep[k]);                 /* the server's alone now */
+    if (a.result)
+        return 126;
+    kill(getppid(), SIGUSR1);
+    return 0;
+}
 
 int main(int argc, char **argv)
 {
@@ -40,6 +86,8 @@ int main(int argc, char **argv)
             !strcmp(argv[i], "-displayfd") || !strcmp(argv[i], "-initfd"))
             if (argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9')
                 keep[nkeep++] = atoi(argv[i + 1]);
+    if (geteuid() && rootlink_active())
+        return ask_root(uid, argc, argv, keep, nkeep);
     long top = sysconf(_SC_OPEN_MAX);
     for (int fd = 3; fd < (top > 0 && top < 4096 ? top : 4096); fd++) {
         int wanted = 0;

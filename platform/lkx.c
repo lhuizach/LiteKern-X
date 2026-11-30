@@ -25,6 +25,7 @@
 #ifdef LKX_WAYLAND
 #include "kernel/users.h"
 #include "platform/desktopapps.h"
+#include "platform/rootlink.h"
 #include "platform/wayland/wayland.h"
 #endif
 
@@ -203,6 +204,9 @@ int lkx_start(const struct app *a, struct wm_window *w)
         return -ENOMEM;
     }
     if (!pid) {                                     /* the app */
+#ifdef LKX_WAYLAND
+        rootlink_close_in_child();                  /* LiteKern X's own apps ask the shell, not lkx-root */
+#endif
         dup2(sv[1], KIP_FD);                        /* dup2 clears CLOEXEC on the copy */
         execl(path, path, (char *)0);
         _exit(127);
@@ -260,9 +264,16 @@ static void ended(struct proc *p)
         wlapp_free(p->wl);      /* its process has exited (wlapp_turn) */
     p->wl = 0;
 #endif
+#ifdef LKX_WAYLAND
+    /* A Linux app may be lkx-root's to stop and collect. */
+    if (p->hung)
+        linuxapp_kill(p->pid, SIGKILL);
+    linuxapp_wait(p->pid, &status);
+#else
     if (p->hung)
         kill(p->pid, SIGKILL);
     waitpid(p->pid, &status, 0);
+#endif
     if (p->hung)
         kprintf("lkx: %s stopped responding and was stopped\n", a->name);
     else if (WIFSIGNALED(status))

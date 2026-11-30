@@ -23,4 +23,12 @@ int linuxfiles_read(const char *path, const char *name, void *buf, uint32_t len)
  * or another negative error. */
 int linuxfiles_copy(const char *path, const char *name, int fd, uint32_t max);
 
+#define LINUXFILES_REPLY_FD 3
+
+/* The reading process, once it has become the user: lists `path` under `home`
+ * (up to `len` entries) or reads `name` there (up to `len` bytes), writes what
+ * it finds to LINUXFILES_REPLY_FD and exits. For lkx-root too. */
+void linuxfiles_serve(int list, const char *home, const char *path, const char *name, uint32_t len)
+    __attribute__((noreturn));
+
 #endif

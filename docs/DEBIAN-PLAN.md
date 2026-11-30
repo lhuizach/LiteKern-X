@@ -471,6 +471,54 @@ The image was updated in place again. Tested: that startup; on a copy of the ima
 
 Still to check on the Eee PC: Wi-Fi after a restart, startup time, screen, touchpad, settings kept across a restart, speed and memory, battery, brightness.
 
+### Taking the shell off root: the design (30 Nov 2026, not built)
+
+From reading `platform/`. `lkx-shell` becomes an ordinary account of its own (with the screen and input devices, and its own disk file). A small new root program, started by systemd, starts it with one private socket and does only these, checking each request itself:
+
+| Needs root today | Where |
+|---|---|
+| Make and remove `lkxN` accounts, stop all they run | `linuxuser.c` |
+| Start an app as its account, and Xwayland | `linuxuser.c`, `wayland.c`, `tools/lkx-xwayland.c` |
+| Read a user's Linux files as that user | `linuxfiles.c` |
+| Check and install a `.deb` | `debinstall.c` |
+| The network and Wi-Fi | `net.c` |
+| Shut Down, Restart, brightness | `system.c`, `machine.c` |
+
+Screen and keyboard (`drm.c`) should work without root through device groups and owning tty1: to be proved first, as the rest depends on it.
+
+**The password.** LiteKern's users are on the disk the shell writes, so the root program can't trust them: a taken-over shell could change them. For installing, it keeps its own record, root only, set the first time and changed only with the old one. A taken-over shell could still read that password as it's typed, since it reads the keyboard, and could take over the first setting of it. It could also act as any `lkxN` account, and read LiteKern's files and saved Wi-Fi passwords.
+
+Order, each part ending tested and committed. The shell stays root until the last:
+
+1. Prove screen and keyboard without root. Then the root program and its socket, with accounts, starting apps, Xwayland and Linux files.
+2. Installing, with the root program's own password record.
+3. Network, power, brightness.
+4. Run the shell without root, remove the stick's password-free root console (and decide how to look into a failed start instead), run the tests, update the image, try it on the Eee PC.
+
+Estimate: 3 to 6 hours of work in all, part 1 about half. No downloads expected. The owner: the VM running, one new flash at the end, tests on the Eee PC.
+
+#### Part 1: the root program, apps and Linux files (30 Nov 2026)
+
+Nothing that's installed uses it yet: without it the shell is root and works as before.
+
+How it works (`platform/rootlink.h` has the requests):
+
+- `lkx-root [--user NAME --groups a,b] -- lkx-shell ...` starts the shell with a socket. Each request carries a socket for its own answer, so the shell and what it starts can ask at once.
+- It makes and removes accounts and stops what they run; starts an app as its account (`platform/applaunch.c`, shared with a root shell), tells the shell how it ended, and stops only apps it started; starts the reader of a user's files (`linuxfiles.c`), which writes straight to the shell's pipe; and runs `lkx-xwayland` as root when the shell's copy of it asks.
+- LiteKern X's own apps are closed to the socket. When the shell ends, `lkx-root` stops every account and ends with the same result.
+
+Tested in the VM:
+
+- Screen and keyboard without root: as `nobody` with the `video` and `input` groups and tty1, the shell drew on the real screen and Super+L locked it.
+- Hidden, the shell as `nobody` through `lkx-root`: Terminal ran as `lkx1` and couldn't read the disk, `/etc/shadow`, the keyboard, screen or console; it held no socket. `xeyes` showed through Xwayland, also as `lkx1`. Terminal's exit was seen. Files listed and opened a Linux file and left out a link to `/etc/shadow`.
+- The same Terminal and `xeyes` check the old way, shell as root.
+- `tests/linux/test-root.sh` (new): 21 checks, a stand-in for a taken-over shell, all pass.
+- `tests/linux/test-linux.sh` (the build without Wayland): 24 pass, and problem 6 still fails.
+
+Not tested: log out, adding, renaming and removing users through `lkx-root`; closing or force-stopping a window's app from the desktop; two users; the AZERTY layout; the desktop without root for longer than 20 s, or with `lkx-root` on the real screen. Installing, the network, power and brightness don't work for a shell without root until parts 2 and 3.
+
+Limits: a taken-over shell can run any program as any LiteKern user's Linux account, and remove those accounts and their files. `lkx-root` does one request at a time: making an account holds the others up for a few seconds.
+
 ## Progress
 
 - [x] 1. Debian in a VM (problems 3 to 7 still open)

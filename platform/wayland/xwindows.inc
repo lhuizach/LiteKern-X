@@ -467,7 +467,7 @@ static void xevent(struct wlapp *a, struct xwin *w, const struct wm_event *ev)
         /* Asked. Only one that has since done nothing at all is stopped. */
         if (w->closed_at && now_ms() - w->closed_at >= XCLOSE_MS) {
             kprintf("wayland: it didn't close: stopped\n");
-            kill(a->pid, SIGKILL);
+            linuxapp_kill(a->pid, SIGKILL);
         } else if (w->x) {
             if (!w->closed_at)
                 w->closed_at = now_ms();

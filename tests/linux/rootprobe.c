@@ -1,0 +1,143 @@
+/* Stands in for a taken-over shell: asks lkx-root for what it must refuse, and
+ * for a little that it must do. Run by tests/linux/test-root.sh as
+ *   lkx-root --user nobody -- rootprobe PID-OF-A-ROOT-PROCESS */
+#define _GNU_SOURCE
+#include "platform/linuxfiles.h"
+#include "platform/rootlink.h"
+
+#include <errno.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+void kprintf(const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    vfprintf(stderr, fmt, args);
+    va_end(args);
+}
+
+static int fails;
+
+static void check(const char *what, int ok)
+{
+    printf("%s %s\n", ok ? "pass" : "FAIL", what);
+    fflush(stdout);
+    fails += !ok;
+}
+
+/* 1 if lkx-root answered and refused. */
+static int refused(struct rootlink_request *q, const int *fds, int n)
+{
+    struct rootlink_answer a;
+    return !rootlink_ask(q, fds, n, &a, 0) && a.result == -1;
+}
+
+static struct rootlink_request request(int op, const char *name, const char *text, const char *more)
+{
+    struct rootlink_request q = { .op = op };
+    snprintf(q.name, sizeof(q.name), "%s", name);
+    snprintf(q.text, sizeof(q.text), "%s", text);
+    snprintf(q.more, sizeof(q.more), "%s", more);
+    return q;
+}
+
+/* What the reading process sent back: its first number (a count, or -errno). */
+static int files(int kind, const char *path, const char *name, char *data, int max)
+{
+    struct rootlink_request q = request(ROOT_FILES, "User", path, name);
+    q.arg = kind;
+    q.len = 100;
+    int ends[2], first = -1000;
+    struct rootlink_answer a;
+    if (pipe(ends))
+        return first;
+    int err = rootlink_ask(&q, &ends[1], 1, &a, 0) || a.result;
+    close(ends[1]);
+    if (!err && read(ends[0], &first, sizeof(first)) == (ssize_t)sizeof(first) && data && first > 0 && first < max &&
+        read(ends[0], data, (size_t)first) != first)
+        first = -1000;
+    close(ends[0]);
+    return first;
+}
+
+int main(int argc, char **argv)
+{
+    pid_t roots = argc > 1 ? atoi(argv[1]) : 0;
+    check("this program isn't root", getuid() != 0 && rootlink_active());
+
+    struct linuxuser u;
+    check("it can have its user's own account", !linuxuser_prepare("User", &u) && u.uid >= 2000000000u);
+    struct rootlink_request q = request(ROOT_PREPARE, "", "", "");
+    check("no account for an empty name", refused(&q, 0, 0));
+    q = request(ROOT_PREPARE, "two\nlines", "", "");
+    check("no account for a name with a line break", refused(&q, 0, 0));
+
+    int conn[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, conn))
+        return 1;
+    q = request(ROOT_SPAWN, "User", "/usr/bin/id", "evil");
+    check("no app with a made-up DISPLAY", refused(&q, &conn[1], 1));
+    q = request(ROOT_SPAWN, "User", "", "");
+    check("no app without a command", refused(&q, &conn[1], 1));
+    q = request(ROOT_SPAWN, "User", "/usr/bin/id", "");
+    check("no app without its connection", refused(&q, 0, 0));
+
+    /* An app is whatever is asked for, but never as root: this one succeeds
+     * (exit 0) only if it's the account. */
+    char script[64];
+    snprintf(script, sizeof(script), "/usr/bin/test\x1f%u\x1f-eq\x1f%u", u.uid, u.uid);
+    int pid = rootlink_spawn("User", "/bin/sh /var/lib/lkx/home/lkx1/whoami", "", conn[1]);
+    int status = -1;
+    check("an app runs", pid > 0 && linuxapp_wait(pid, &status) == pid);
+    check("and runs as the account, not root", WIFEXITED(status) && WEXITSTATUS(status) == 42);
+
+    pid = rootlink_spawn("User", "/bin/sleep 30", "", conn[1]);
+    usleep(300000);
+    check("a running app isn't reported ended", pid > 0 && !linuxapp_exited(pid));
+    linuxapp_kill(pid, SIGKILL);
+    for (int i = 0; i < 50 && !linuxapp_exited(pid); i++)
+        usleep(100000);
+    check("its own app can be stopped", linuxapp_exited(pid));
+    status = 0;
+    linuxapp_wait(pid, &status);
+    check("and how it ended is told", WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+
+    /* A process that isn't an app of its: asked outright, past linuxapp_kill. */
+    q = request(ROOT_KILL, "", "", "");
+    q.pid = roots;
+    q.arg = SIGKILL;
+    struct rootlink_answer a;
+    rootlink_ask(&q, 0, 0, &a, 0);          /* no answer comes: the socket closes */
+    q.pid = -1;
+    rootlink_ask(&q, 0, 0, &a, 0);
+
+    char data[200];
+    check("it reads its user's file", files(ROOT_FILES_READ, "/", "hello.txt", data, sizeof(data)) > 0);
+    check("not through a link", files(ROOT_FILES_READ, "/", "a-link", 0, 0) < 0);
+    check("not above the home folder", files(ROOT_FILES_READ, "/../../..", "etc", 0, 0) < 0);
+    check("not by a path as a name", files(ROOT_FILES_READ, "/", "/etc/shadow", 0, 0) < 0);
+
+    q = request(ROOT_XWAYLAND, "", "x", "");
+    q.uid = 0;
+    q.nargs = 1;
+    q.nfds = 1;
+    q.nums[0] = 50;
+    int answer;
+    check("no X server for root", rootlink_ask(&q, &conn[1], 1, &a, &answer) != 0);
+    q.uid = u.uid;
+    q.nums[0] = 1;
+    check("nor with a file put over its own", rootlink_ask(&q, &conn[1], 1, &a, &answer) != 0);
+
+    q = request(9999, "", "", "");
+    check("an unknown request gets no answer", rootlink_ask(&q, 0, 0, &a, 0) != 0);
+    ssize_t n = send(atoi(getenv(ROOTLINK_ENV)), "rubbish", 7, 0);
+    check("and after rubbish it still answers", n == 7 && !linuxuser_prepare("User", &u));
+    return fails != 0;
+}

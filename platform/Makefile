@@ -53,6 +53,10 @@ WL_OBJS := $(LBUILD)/wayland/wayland.o $(LBUILD)/wl/image.o
 WL_APPS := $(patsubst linux/debian/%,$(LBUILD)/%,$(wildcard linux/debian/apps/*/*))
 # What wlroots starts in Xwayland's place, so that it never runs as root.
 WL_APPS += $(LBUILD)/lkx-xwayland
+# The root program an unprivileged shell works through (platform/rootlink.h).
+WL_APPS += $(LBUILD)/lkx-root
+ROOT_C := platform/root/lkx-root.c platform/applaunch.c platform/linuxuser.c platform/linuxfiles.c \
+          platform/rootlink.c
 endif
 
 # The kernel code that comes along unchanged.
@@ -126,9 +130,14 @@ $(LBUILD)/wayland/wayland.o: platform/wayland/wayland.c $(WL_HDR) | kernel-build
 $(LBUILD)/apps/%: linux/debian/apps/%
 	@mkdir -p $(dir $@)
 	cp $< $@
-$(LBUILD)/lkx-xwayland: platform/tools/lkx-xwayland.c
+$(LBUILD)/lkx-xwayland: platform/tools/lkx-xwayland.c platform/rootlink.c platform/rootlink.h | kernel-build
 	@mkdir -p $(dir $@)
-	$(CC) -m32 -std=gnu11 -O2 -Wall -Wextra -Werror -o $@ $<
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ platform/tools/lkx-xwayland.c platform/rootlink.c
+
+# Compiled apart from the shell's objects: without the shell's side of the files.
+$(LBUILD)/lkx-root: $(ROOT_C) $(wildcard platform/*.h) | kernel-build
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -DLKX_ROOT_PROGRAM $(LDFLAGS) -o $@ $(ROOT_C)
 
 $(LBUILD)/wl/image.o: apps/files/image.c | kernel-build
 	@mkdir -p $(dir $@)
