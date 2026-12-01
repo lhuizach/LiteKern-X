@@ -244,3 +244,5 @@ The VM froze again during this work (a CPU stuck for 281 s).
 `install.sh` ran from a clean `WAYLAND=1` build; the disk was kept. Both services and the practice phone were active with no restarts, the installed programs were byte for byte the new build, and the desktop logged `on, 2 paired` and the practice phone connected. The practice phone now keeps what it's sent in `/var/lib/lkx-practice/inbox` and sends each file back as `from-phone-<name>`. Not used by hand yet.
 
 The existing pairings have no owner, so no files go until the device is forgotten and paired again. To go back: stop `litekernx` and `litekern-connekt`, copy `/root/litekernx-lib.before-stage2` over `/usr/local/lib/litekernx`, and start them. The disk from before is `/var/lib/lkx-desktop/disk.img.before-stage2` (root only: putting it back loses what was saved since).
+
+The owner tried it by hand in the VM (1 Dec 2026): paired again with the practice phone, sent a file from Files, and the copy sent back arrived and was saved. It worked.
