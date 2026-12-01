@@ -227,7 +227,7 @@ The VM froze again during this work (a CPU stuck for 281 s).
 
 ### Not tested
 
-- Installed in the VM, or by hand there.
+- Using it by hand in the VM (see below).
 - The 1.2 s wait on Save (the scripted keys can't be timed to an offer), and the Cancel button in the app.
 - A file near 64 MB through the desktop (the networking tests send 20 MB), and one too big for the disk's free space.
 - Renaming or removing the user who owns a pairing.
@@ -238,3 +238,9 @@ The VM froze again during this work (a CPU stuck for 281 s).
 - The desktop waits while it copies a file in or out: with a big one it stops responding for a moment (not measured).
 - A paired device that's refused can offer again after 5 s, opening LiteConnekt each time.
 - One device's transfer makes the others wait: their offers are refused as busy.
+
+### Installed in the VM (1 Dec 2026)
+
+`install.sh` ran from a clean `WAYLAND=1` build; the disk was kept. Both services and the practice phone were active with no restarts, the installed programs were byte for byte the new build, and the desktop logged `on, 2 paired` and the practice phone connected. The practice phone now keeps what it's sent in `/var/lib/lkx-practice/inbox` and sends each file back as `from-phone-<name>`. Not used by hand yet.
+
+The existing pairings have no owner, so no files go until the device is forgotten and paired again. To go back: stop `litekernx` and `litekern-connekt`, copy `/root/litekernx-lib.before-stage2` over `/usr/local/lib/litekernx`, and start them. The disk from before is `/var/lib/lkx-desktop/disk.img.before-stage2` (root only: putting it back loses what was saved since).
