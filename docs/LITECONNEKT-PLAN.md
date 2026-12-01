@@ -151,7 +151,7 @@ The VM froze twice during testing (its kernel log: a CPU stuck for 902 s, then 2
 
 ### Not tested
 
-- `install.sh` with these changes: the VM's installed desktop wasn't replaced. So LiteConnekt hasn't run with the real services, or on the VM's real screen.
+- Using LiteConnekt on the VM's real screen (it is installed there: see below).
 - Using the app with a mouse: the tests use keys, including pairing by typed address. Choosing a found device and connecting wasn't tried.
 - Two computers on a real network, including finding each other by beacon: every test ran within one machine. The VM's network (NAT) can't be reached from other computers.
 - The USB image (not rebuilt), and the Eee PC.
@@ -161,3 +161,9 @@ The VM froze twice during testing (its kernel log: a CPU stuck for 902 s, then 2
 
 - While pairing is open, another device on the network can ask first. You'd see its code, which your phone wouldn't show: say they don't match. It can also keep pairing busy, and a few silent connections can hold up new ones.
 - Pairing belongs to the computer, not to a user. **Decide before stage 2** whose files a paired phone may reach when LiteKern X has several users.
+
+### Installed in the VM (1 Dec 2026)
+
+`install.sh` ran from a fresh `WAYLAND=1 KEYBOARD=qwerty` build in `/root/lkx-connekt`. After it, `litekernx` and `litekern-connekt` were both active and enabled, `lkx-connektd` ran as `lkxconnekt` and had connected to the shell, which logged "off, 0 paired". Nothing listened on port 47800, as expected while off. The screen showed the login screen. No unit had failed. Using the app there, and a restart of the VM, are not checked.
+
+To go back: stop `litekernx`, copy `/root/litekernx-lib.before-connekt` over `/usr/local/lib/litekernx` and `/root/litekernx.service.before-connekt` over the unit, `systemctl daemon-reload`, `systemctl disable --now litekern-connekt`, and start `litekernx`. The disk from before is `/var/lib/lkx-desktop/disk.img.before-connekt` (root only); putting it back would lose anything saved since.
