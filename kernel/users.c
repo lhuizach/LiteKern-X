@@ -1,4 +1,7 @@
 /* LiteKern X — users (see kernel/users.h). */
+#ifdef LKX_CONNEKT
+#include "platform/connekthost.h"
+#endif
 #include "kernel/users.h"
 #include "kernel/errno.h"
 #include "kernel/io.h"
@@ -329,6 +332,9 @@ int users_rename(int i, const char *name)
     memcpy(users[i].name, name, strlen(name) + 1);
     save();
     settings_user_renamed(old, name);       /* their folders follow */
+#ifdef LKX_CONNEKT
+    connekthost_user_renamed(old, name);
+#endif
 #ifdef LKX_WAYLAND
     linuxuser_renamed(old, name);
 #endif
@@ -363,6 +369,9 @@ int users_remove(int i, int delete_files)
         return -EBUSY;
     kprintf("users: removed %s%s\n", users[i].name, delete_files ? " and their files" : "");
     settings_user_removed(users[i].name, delete_files);
+#ifdef LKX_CONNEKT
+    connekthost_user_removed(users[i].name);
+#endif
 #ifdef LKX_WAYLAND
     linuxuser_removed(users[i].name, delete_files);
 #endif

@@ -194,3 +194,47 @@ The owner paired with the practice phone in the VM, restarted, and the connectio
 The owner paired with the lasting practice phone and restarted the VM: the green card came back. In the log, the two connected within about 3 s of starting, before anyone logged in.
 
 **A fault the same log showed:** the working connection was replaced every 12 s. The old practice phone was still paired, saved at the same address and port. Dialling for it reached the new one, which is also paired, and that was taken as a newer connection from it. A router handing one device's old address to another would do the same. **Fixed:** a connection made for a paired device is dropped before anything is said unless that device answers. A new check in `test-connekt.sh` failed before the fix; with it, all 38 pass, in two runs in WSL and one in the Debian VM. **Installed in the VM:** only the two network programs were replaced and their services restarted; the desktop kept running. In the 45 s after, the practice phone reconnected once and nothing replaced it, with the old entry still paired.
+
+## Stage 2 results (1 Dec 2026): sending files, X part
+
+**The rule (the owner's choice):** a paired device belongs to the user who paired it. Files go to it and come from it only while that user is logged in, with the screen unlocked. Pairings made before this have no owner: they connect, but send no files until forgotten and paired again.
+
+- **To a device:** in Files, choose or view a file, then **Send to Phone** in the header (or Ctrl+S). The button is there only when a device can take it. LiteKern X's disk and the user's Linux files both work.
+- **From a device:** LiteConnekt opens by itself and asks, **Save** or **Decline** (Y or N; Enter does nothing, and Save counts only after 1.2 s). It goes in the user's `Documents/Received`, never over a file that's there: a second `a.txt` becomes `a (2).txt`.
+- **One file at a time, up to 64 MB.** It counts as sent once the other side has all of it, with the right SHA-256, and has saved it. LiteConnekt shows progress, and can cancel.
+- **What can't be sent,** whoever asks: `/LiteKern`, another user's folder, files loose in `/Users`, names ending `.session`, and other disks. The shell judges by the names found on the disk. This is stricter than what an admin may open in Files.
+- **How it works:** `lkx-connektd` still has no disk. The shell passes it a memory file with its size sealed, to read from or fill. Only numbers say why a transfer failed. The frames are in `connekt/proto.h`.
+- Files may now ask for `SYS_CONNEKT`'s status and send; nothing else.
+- The practice phone saves what it gets and sends it back as `from-phone-<name>`.
+
+**Disks:** new USB images get a 256 MB area for files (not the 512 MB proposed above: the image has about 860 MB free, wanted for apps too). The VM's disk, and any disk already made, keeps its 64 MB: files that don't fit are refused. Moving a disk to a bigger one is not written.
+
+**Also fixed:** `make-image.sh`'s disk step had two words run together (`KEYBOARD="$keyboard""$work/..."`), so it set a wrong keyboard value and named no target. The corrected `make` line was run on its own; the whole script wasn't.
+
+### Tested
+
+In the 32-bit Debian VM:
+
+- `test-connekt.sh`, 62 checks, all pass (also in WSL, before the last fix, which doesn't touch what it tests). The new ones: 5 MB, 20 MB and empty files, byte for byte; nothing sent or saved before the yes; refusing, cancelling, not sharing, and losing the right to share; over 64 MB; names with folders in them; a stranger offering a file. A hostile device that pairs properly and then sends the wrong bytes, too many, an impossible offer, data before the yes, or hangs up half way: no such file is kept.
+- `test-shell.sh`, 33 checks, all pass on a clean build. The new ones go through the hidden desktop: receiving (checked on the disk), the same name twice, 3 MB, declining, a locked screen, another user's pairing, only `lkx-connektd` restarting between two offers, and sending from Files by Ctrl+S and by the header's button. With Files swapped for a hostile stand-in, every forbidden file and call was refused, and an allowed one still went.
+- `test-linux-files.sh` (new), 2 checks: one of the user's Linux files arrives byte for byte; a link out of their home, `..` and an absolute name are refused. On throwaway copies of Debian's folders; the VM's accounts were unchanged.
+- `test-linux.sh`: 24 pass, and the known failure. `test-root.sh`: 60 pass. Both ran before the last fix, which is only in LiteConnekt's code.
+- The Debian build (`WAYLAND=1`) builds. The bare kernel is the same size (865 sectors).
+
+**A fault found by reading the code, and fixed:** if only `lkx-connektd` restarted, it numbered arriving files from the start again, and the desktop could ignore its first offer as one already handled. The check for it fails without the fix and passes with it. Two earlier versions of that check proved nothing: the numbers didn't collide, and then the VM ran a binary built before the file was put back.
+
+The VM froze again during this work (a CPU stuck for 281 s).
+
+### Not tested
+
+- Installed in the VM, or by hand there.
+- The 1.2 s wait on Save (the scripted keys can't be timed to an offer), and the Cancel button in the app.
+- A file near 64 MB through the desktop (the networking tests send 20 MB), and one too big for the disk's free space.
+- Renaming or removing the user who owns a pairing.
+- A slow or dropping network, and anything with a real phone.
+
+### Limits
+
+- The desktop waits while it copies a file in or out: with a big one it stops responding for a moment (not measured).
+- A paired device that's refused can offer again after 5 s, opening LiteConnekt each time.
+- One device's transfer makes the others wait: their offers are refused as busy.

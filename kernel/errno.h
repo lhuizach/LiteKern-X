@@ -14,6 +14,7 @@
 #define EEXIST  17      /* already exists */
 #define ENODEV  19      /* no such device, or device not usable */
 #define EINVAL  22      /* invalid argument */
+#define EFBIG   27      /* a file too big (LiteConnekt) */
 #define ENOSPC  28      /* no space left (a buffer, later a disk) */
 #define EROFS   30      /* read-only device or filesystem */
 #define ENOSYS  38      /* operation not supported by this driver */

@@ -24,6 +24,8 @@ cleanup() {
 trap cleanup EXIT
 
 make -s -f platform/Makefile CONNEKT=1 CONNEKTD=0 >/dev/null || exit 1
+make -s -f platform/Makefile CONNEKT=1 CONNEKTD=0 EXTRA_APPS=tests/connekt/apps/sendprobe \
+    $B/apps/sendprobe/sendprobe >/dev/null || exit 1
 make -s -f platform/Makefile CONNEKT=1 CONNEKTD=0 EXTRA_APPS=tests/connekt/apps/intruder \
     $B/apps/intruder/intruder >/dev/null || exit 1
 cp tests/connekt/apps/intruder/kerns.json $B/apps/intruder/kerns.json
@@ -62,16 +64,22 @@ check() {   # NAME REGEX...: each must match a line of $out; one starting with !
 # The fake phone, paired by itself when asked, and its lkx-connektd.
 mkfifo "$work/phone/in"
 exec 4<>"$work/phone/in"
+mkdir -p "$work/phone-inbox"
 "$work/fakephone" "$work/phone/sock" --name "Test phone" --battery 76 --auto-yes \
+    --take --inbox "$work/phone-inbox" \
     < "$work/phone/in" > "$work/phone.log" 2>&1 &
 pids+=($!)
 LKX_CONNEKT_SOCKET=$work/phone/sock LKX_CONNEKT_STATE=$work/phone LKX_CONNEKT_PORT=47932 \
     LKX_CONNEKT_BEACON=47942,127.0.0.1,47941 "$work/lkx-connektd" 2> "$work/phone-daemon.log" &
 pids+=($!)
 # The desktop's lkx-connektd: it waits for the desktop.
-LKX_CONNEKT_SOCKET=$work/pc/sock LKX_CONNEKT_STATE=$work/pc LKX_CONNEKT_PORT=47931 \
-    LKX_CONNEKT_BEACON=47941,127.0.0.1,47942 "$work/lkx-connektd" 2> "$work/pc-daemon.log" &
-pids+=($!)
+pc_daemon() {
+    LKX_CONNEKT_SOCKET=$work/pc/sock LKX_CONNEKT_STATE=$work/pc LKX_CONNEKT_PORT=47931 \
+        LKX_CONNEKT_BEACON=47941,127.0.0.1,47942 "$work/lkx-connektd" >> "$work/pc-daemon.log" 2>&1 &
+    pids+=($!)
+    echo $! > "$work/pc-daemon.pid"
+}
+pc_daemon
 printf 'on\npair\n' >&4
 
 # shell DISK "STEPS": $out is its log.
@@ -99,13 +107,140 @@ check "quitting at the code saves no device" '!user: connekt: screen result'
 
 shell $T/disk.img "$OPEN ret sleep:3 $ADDRESS ret sleep:3 y sleep:3 shot:$T/result.png ret sleep:2 shot:$T/paired.png"
 check "Y pairs, and the phone is connected" \
-    '^connekt: ready, on, 0 paired$' '^connekt: the user said the codes match$' '^connekt: paired with Test phone$' \
+    '^connekt: ready, on, 0 paired$' '^connekt: the user said the codes match$' "^connekt: paired with Test phone \\(User's\\)$" \
     '^user: connekt: paired$' '^connekt: Test phone connected$' '^user: connekt: screen home, 1 paired' \
     '^user: connekt: cards: Test phone$'
 
 shell $T/disk.img "sleep:8"
 check "after a restart it reconnects by itself, with the app closed" \
     '^connekt: ready, on, 1 paired$' '^connekt: Test phone connected$' '!^connekt: pairing open'
+
+# --- files ----------------------------------------------------------------------------------
+# A copy of the disk as it is now, paired, for the sending test below.
+cp $T/disk.img $T/send.img
+rm -f $T/connekt.txt $T/connekt.theirs
+PART=4194304                    # where the disk's files start
+on_disk() { mcopy -o -i "$1@@$PART" "::$2" "$3" 2>/dev/null; }
+# The phone sends this one, N seconds from now.
+offer_in() { (sleep "$1"; echo "send $2" >&4) & pids+=($!); }
+printf 'from the phone: %s\n' "$(date +%s%N)" > "$work/from-phone.txt"
+head -c 3000000 /dev/urandom > "$work/big.bin"
+
+offer_in 7 "$work/from-phone.txt"
+shell $T/disk.img "sleep:12 shot:$T/offer.png y sleep:4 shot:$T/saved.png"
+check "an offered file opens LiteConnekt by itself, and Y saves it" \
+    '^connekt: Test phone offers "from-phone.txt"' '^desktop: open LiteConnekt$' \
+    '^user: connekt: offer from-phone.txt from Test phone' '^connekt: the user took "from-phone.txt"$' \
+    '^user: connekt: file from-phone.txt: Saved in Documents/Received.$'
+rm -f "$work/got"
+on_disk $T/disk.img /Documents/Received/from-phone.txt "$work/got"
+out=$(cmp "$work/from-phone.txt" "$work/got" 2>&1 && echo same)
+check "it's in Documents/Received, byte for byte" '^same$'
+
+echo "a second one with the same name" > "$work/first"
+cp "$work/from-phone.txt" "$work/first"
+printf 'and this is another\n' > "$work/from-phone.txt"
+offer_in 7 "$work/from-phone.txt"
+shell $T/disk.img "sleep:12 y sleep:4"
+rm -f "$work/got" "$work/got2"
+on_disk $T/disk.img /Documents/Received/from-phone.txt "$work/got"
+on_disk $T/disk.img "/Documents/Received/from-phone (2).txt" "$work/got2"
+out+=$'\n'$(cmp "$work/first" "$work/got" 2>&1 && echo first-kept)
+out+=$'\n'$(cmp "$work/from-phone.txt" "$work/got2" 2>&1 && echo second-saved)
+check "the same name again never replaces the first" '^first-kept$' '^second-saved$'
+
+offer_in 7 "$work/big.bin"
+shell $T/disk.img "sleep:12 y sleep:8"
+rm -f "$work/got"
+on_disk $T/disk.img /Documents/Received/big.bin "$work/got"
+out+=$'\n'$(cmp "$work/big.bin" "$work/got" 2>&1 && echo same)
+check "a 3 MB file arrives whole" '^same$' 'file big.bin: Saved in Documents/Received.$'
+
+# Only lkx-connektd restarts, between two offers, while the desktop stays: the
+# new one numbers what arrives from the start again. The old one is made new
+# first, so that both offers get the same number.
+kill "$(cat "$work/pc-daemon.pid")"; sleep 1; pc_daemon
+echo one > "$work/before.txt"; echo two > "$work/after.txt"
+offer_in 7 "$work/before.txt"
+(sleep 12; kill "$(cat "$work/pc-daemon.pid")"; sleep 1; pc_daemon; sleep 8; echo "send $work/after.txt" >&4
+ sleep 14; cp "$work/pc-daemon.pid" "$work/new.pid") &
+pids+=($!)
+shell $T/disk.img "sleep:10 y sleep:18 y sleep:4"
+check "after lkx-connektd alone restarts, the next offer is still asked about" \
+    '^connekt: Test phone offers "before.txt"' '^connekt: lkx-connektd has gone$' \
+    '^connekt: Test phone offers "after.txt"' '^user: connekt: file after.txt: Saved in Documents/Received.$'
+kill "$(cat "$work/pc-daemon.pid")" 2>/dev/null; sleep 1; pc_daemon
+
+cp "$work/from-phone.txt" "$work/unwanted.txt"
+offer_in 7 "$work/unwanted.txt"
+mark_phone=$(wc -l < "$work/phone.log")
+shell $T/disk.img "sleep:12 ret sleep:2 spc sleep:1 n sleep:3"
+out+=$'\n'$(tail -n +$((mark_phone + 1)) "$work/phone.log" | sed 's/^/phone: /')
+out+=$'\n'$(on_disk $T/disk.img /Documents/Received/unwanted.txt "$work/no" && echo it-was-saved)
+check "Enter and Space don't take a file; N says no, and nothing is saved" \
+    '^connekt: Test phone offers "unwanted.txt"' '!the user took' '^phone: file failed in=0 name=unwanted.txt .*why=1' \
+    '!it-was-saved'
+
+offer_in 8 "$work/unwanted.txt"
+mark_phone=$(wc -l < "$work/phone.log")
+shell $T/disk.img "sleep:2 meta_l-l sleep:12"
+out+=$'\n'$(tail -n +$((mark_phone + 1)) "$work/phone.log" | sed 's/^/phone: /')
+check "while the screen is locked, a file is refused without being asked about" \
+    '^lock: locked' '^connekt: refused a file \(2\)$|^phone: file failed in=0 .*why=2' \
+    '^phone: file failed in=0 name=unwanted.txt .*why=2' '!offers "unwanted' '!the user took'
+
+# The same pairing, as another user's: nothing goes either way.
+cp $T/send.img $T/theirs.img
+mcopy -o -i $T/theirs.img@@$PART ::/LiteKern/connekt.txt $T/connekt.theirs || exit 1
+sed -i 's/^\(owner [0-9a-f]*\) .*/\1 Somebody/' $T/connekt.theirs
+mcopy -o -i $T/theirs.img@@$PART $T/connekt.theirs ::/LiteKern/connekt.txt || exit 1
+offer_in 7 "$work/unwanted.txt"
+mark_phone=$(wc -l < "$work/phone.log")
+shell $T/theirs.img "sleep:12"
+out+=$'\n'$(tail -n +$((mark_phone + 1)) "$work/phone.log" | sed 's/^/phone: /')
+check "a phone paired by another user can't send this one anything" \
+    '^connekt: Test phone connected$' '^phone: file failed in=0 name=unwanted.txt .*why=2' '!offers' \
+    '!the user took'
+
+# From Files: the dock's Files, down to notes.txt in Documents, Ctrl+S.
+FILES="sleep:1.5 move:-60,260 press:1 release sleep:2.5 down ret sleep:1 down sleep:1.5"
+rm -f "$work/phone-inbox/notes.txt"
+shell $T/send.img "$FILES shot:$T/files-send.png ctrl-s sleep:4 shot:$T/files-sent.png"
+out+=$'\n'$(cmp assets/disk/Documents/notes.txt "$work/phone-inbox/notes.txt" 2>&1 && echo same)
+check "Files sends the chosen file to the phone, byte for byte" \
+    '^user: files: send notes.txt \(0\)$' '^connekt: sending "notes.txt"' '^user: files: sent notes.txt$' '^same$'
+# And by the header's button, with the mouse (at 701,89, from the dock's Files).
+rm -f "$work/phone-inbox/notes.txt"
+shell $T/send.img "$FILES move:249,-471 sleep:0.3 press:1 release sleep:4 shot:$T/files-clicked.png"
+out+=$'\n'$(cmp assets/disk/Documents/notes.txt "$work/phone-inbox/notes.txt" 2>&1 && echo same)
+check "so does the header's Send to Phone button" '^user: files: send notes.txt \(0\)$' '^same$'
+
+# Files taken over (sendprobe in its place): what the shell must never send.
+cp $T/send.img $T/probe.img
+for d in Users Users/User Users/Boss; do mmd -i $T/probe.img@@$PART "::/$d" 2>/dev/null; done
+echo secret > "$work/s"
+for f in /Users/Boss/secret.txt /Users/loose.txt /Documents/app.session /Documents/ok.txt /Users/User/ok.txt; do
+    mcopy -o -i $T/probe.img@@$PART "$work/s" "::$f" || exit 1
+done
+rm -rf "$work/probe-apps"
+cp -r $B/apps "$work/probe-apps.tmp" && mkdir -p "$work/probe-apps" && mv "$work/probe-apps.tmp" "$work/probe-apps/apps"
+cp $B/apps/sendprobe/sendprobe "$work/probe-apps/apps/files/files"
+rm -f "$work/phone-inbox/"*
+out=$(LKX_APPS=$work/probe-apps LKX_CONNEKT_SOCKET=$work/pc/sock timeout 90 $B/lkx-shell --backend headless \
+      --disk $T/probe.img --size 1024x600 --keyboard qwerty --for 60 \
+      --keys "sleep:1.5 move:-60,260 press:1 release sleep:14 quit" 2>&1 < /dev/null)
+check "a Files that's been taken over can't send what mustn't be shared" \
+    '^user: probe: a device is ready 1$' \
+    '^user: probe: the-pairings refused' '^user: probe: the-pairings-in-small-letters refused' \
+    '^user: probe: round-about refused' '^user: probe: dots refused' \
+    '^user: probe: another-users-file refused \(-13\)' '^user: probe: another-user-in-capitals refused \(-13\)' \
+    '^user: probe: loose-in-users refused \(-13\)' '^user: probe: a-sign-in-file refused \(-13\)' \
+    '^user: probe: another-disk refused \(-13\)' '^user: probe: no-slash refused' '!probe: .* SENT'
+check "nor do anything else that's the LiteConnekt app's" '^user: probe: 8 of 8 other calls refused$' \
+    '!^connekt: turned'
+out+=$'\n'$(ls "$work/phone-inbox" | sed 's/^/inbox: /')
+check "while their own file goes" '^user: probe: their own file 0$' '^inbox: ok.txt$' \
+    '!^inbox: (secret|connekt|loose|app)'
 
 # With the mouse: the connected phone's card (it's at the top), then Forget,
 # then Cancel. And on the pairing screen, the found phone's row, then Connect.

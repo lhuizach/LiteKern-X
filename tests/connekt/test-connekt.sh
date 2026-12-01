@@ -6,7 +6,7 @@
 #
 #   bash tests/connekt/test-connekt.sh
 #
-# It uses ports 47911-47924 and a temporary folder.
+# It uses ports 47911-47926 and a temporary folder.
 set -uo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
@@ -75,8 +75,9 @@ wait_for() {
 last_code() { since "$1" | sed -n 's/^pair code code=\([0-9]\{6\}\) .*/\1/p' | tail -n 1; }
 
 pc=47911 phone=47912
-device pc 3 $pc 47921 47922 --computer --name "Test PC" --battery -1
-device phone 4 $phone 47922 47921 --name "Test phone" --battery 76
+mkdir -p "$work/pc-inbox" "$work/phone-inbox" "$work/victim-inbox"
+device pc 3 $pc 47921 47922 --computer --name "Test PC" --battery -1 --inbox "$work/pc-inbox"
+device phone 4 $phone 47922 47921 --name "Test phone" --battery 76 --inbox "$work/phone-inbox"
 P=$work/pc-shell.log Q=$work/phone-shell.log
 sleep 1
 mark
@@ -180,7 +181,7 @@ mark
 kill "$shell_phone" "$daemon_phone"; wait "$shell_phone" "$daemon_phone" 2>/dev/null
 wait_for "$P" "^links 0" 20
 mark
-device phone 4 $phone 47922 47921 --name "Test phone" --battery 76
+device phone 4 $phone 47922 47921 --name "Test phone" --battery 76 --inbox "$work/phone-inbox"
 wait_for "$P" "^link name=Test phone" 25 && wait_for "$Q" "^link name=Test PC" 25
 check "after the phone restarts, they connect again by themselves" $?
 check "without pairing again" $(since "$P" | grep -Eq '^(pair|saved)'; [ $? != 0 ]; echo $?)
@@ -211,6 +212,106 @@ echo stale >&3; echo stale >&4
 sleep 40
 check "an old pairing at the same address leaves the connection alone" \
     $(for f in "$work"/*.log; do since "$f"; done | grep -Eq '^links 0|disconnected|replaced'; [ $? != 0 ]; echo $?)
+
+# --- files -------------------------------------------------------------------
+sleep 2
+F=$work/files
+mkdir -p "$F"
+head -c 5000000 /dev/urandom > "$F/photo.bin"
+head -c 20000000 /dev/urandom > "$F/video.bin"
+: > "$F/empty.txt"
+truncate -s $((64 * 1024 * 1024 + 1)) "$F/too-big.bin"
+# carry FROM-FD FROM-LOG TO-FD TO-LOG FILE INBOX: sent, taken, saved, the same
+carry() {
+    mark
+    echo "send $5" >&$1
+    local name=${5##*/}
+    wait_for "$4" "^file asking in=1 name=$name " 20 || return 1
+    echo take >&$3
+    wait_for "$2" "^file done in=0 name=$name " 40 && wait_for "$4" "^file done in=1 name=$name " 40 &&
+        cmp -s "$5" "$6/$name"
+}
+carry 3 "$P" 4 "$Q" "$F/photo.bin" "$work/phone-inbox"
+check "a 5 MB file goes from the PC to the phone, byte for byte" $?
+carry 4 "$Q" 3 "$P" "$F/video.bin" "$work/pc-inbox"
+check "a 20 MB file goes from the phone to the PC" $?
+carry 3 "$P" 4 "$Q" "$F/empty.txt" "$work/phone-inbox"
+check "an empty file goes too" $?
+
+mark
+echo "send $F/photo.bin" >&3
+wait_for "$Q" "^file asking" 10
+check "an offer waits: nothing is sent or saved before the yes" \
+    $(sleep 2; { since "$P"; since "$Q"; } | grep -Eq '^file (sending|sent|receiving|arrived|done)'; [ $? != 0 ]; echo $?)
+echo "send $F/empty.txt" >&4
+check "while one is offered, no second one starts" \
+    $(sleep 2; since "$P" | grep -q 'name=empty.txt'; [ $? != 0 ]; echo $?)
+echo refuse >&4
+wait_for "$P" "^file failed in=0 name=photo.bin .*why=1" 10
+check "a no reaches the sender as a no" $?
+
+mark
+echo nofiles >&4; sleep 1
+echo "send $F/photo.bin" >&3
+wait_for "$P" "^file failed in=0 name=photo.bin .*why=2" 10
+check "a device not sharing files refuses by itself" $?
+check "without asking its user" $(since "$Q" | grep -q '^file asking'; [ $? != 0 ]; echo $?)
+echo files >&4; sleep 1
+
+mark
+echo "send $F/photo.bin" >&3
+wait_for "$Q" "^file asking" 10
+echo nofiles >&4
+wait_for "$P" "^file failed .*why=2" 10 && wait_for "$Q" "^file failed .*why=2" 10
+check "locking (no longer sharing) ends an offer on both sides" $?
+echo files >&4; sleep 1
+
+mark
+echo "send $F/photo.bin" >&3
+wait_for "$Q" "^file asking" 10
+echo cancel >&3
+wait_for "$Q" "^file failed in=1 .*why=8" 10
+check "the sender can cancel" $?
+
+mark
+echo "send $F/too-big.bin" >&3
+wait_for "$P" "^file failed in=0 name=too-big.bin .*why=4" 20
+check "a file over 64 MB is refused" $?
+
+mark
+echo "send $F/photo.bin ../../LiteKern/users.txt" >&3
+wait_for "$Q" "^file asking in=1 name=users.txt " 10
+check "a name with folders in it arrives as just a name" $?
+echo refuse >&4; sleep 1
+
+"$work/attacker" "$work/bad.pem" $phone early-file > "$work/attack.log" 2>&1
+check "a stranger can't offer a file" $?
+check "and the phone's user isn't asked" $(since "$Q" | grep -q 'name=evil.txt'; [ $? != 0 ]; echo $?)
+
+# A paired device that misbehaves. A device of its own, which pairs it.
+device victim 5 47915 47925 47926 --name "Victim" --auto-yes --take --inbox "$work/victim-inbox"
+V=$work/victim-shell.log
+sleep 1
+printf 'on\npair\n' >&5; sleep 1
+mark
+for what in wrong-bytes too-much huge-offer broken unasked; do
+    timeout 40 "$work/attacker" "$work/bad-$what.pem" 47915 send $what >> "$work/attack.log" 2>&1
+    check "a paired device sending badly: $what" $?
+done
+timeout 40 "$work/attacker" "$work/bad-half.pem" 47915 send half >> "$work/attack.log" 2>&1
+wait_for "$V" "^file failed in=1 name=half.bin .*why=10" 15
+check "hanging up half way fails the transfer" $?
+check "no damaged, oversized or half file is kept" \
+    $(ls "$work/victim-inbox" | grep -Eq '^(wrong|toomuch|half|huge)'; [ $? != 0 ]; echo $?)
+check "data sent before the yes wasn't used" \
+    $([ "$(tr -d g < "$work/victim-inbox/unasked.bin" | wc -c)" = 0 ] &&
+      [ "$(wc -c < "$work/victim-inbox/unasked.bin")" = 100 ]; echo $?)
+printf 'forget\n' >&5; sleep 1; printf 'pair\n' >&5; sleep 1
+FILE_NAME='..\..\a:b*c?.txt' timeout 40 "$work/attacker" "$work/bad-names.pem" 47915 send names >> "$work/attack.log" 2>&1
+sleep 1
+check "a hostile name is made harmless" $([ -f "$work/victim-inbox/a_b_c_.txt" ]; echo $?)
+kill -0 "$daemon_victim" 2>/dev/null
+check "its lkx-connektd is still running" $?
 
 mark
 echo forget >&3

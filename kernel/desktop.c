@@ -1404,6 +1404,18 @@ static void launch(int i, struct gfx_rect from)
     shell_flush();
 }
 
+#ifdef LKX_CONNEKT
+void desktop_show_app(const char *program)
+{
+    for (int i = 0; i < builtin_app_count; i++)
+        if (builtin_apps[i].lkx && !strcmp(builtin_apps[i].lkx, program)) {
+            struct gfx_rect from = dock_rect();
+            launch(i, from);
+            return;
+        }
+}
+#endif
+
 /* The window goes, fading out. */
 static void close_window(struct wm_window *w)
 {

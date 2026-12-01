@@ -4,7 +4,11 @@
  * "yes" was said here to its code.
  *
  *   fakephone SOCKET [--computer] [--name NAME] [--battery N] [--auto-yes]
- *             [--save FILE] [--practice]
+ *             [--save FILE] [--practice] [--take] [--inbox DIR] [--echo]
+ *
+ * --take: yes to every file offered. --inbox: where those that arrive go
+ * (without it they're only counted as saved). --echo: send each one back,
+ * as "from-phone-<name>". --practice is --take and --echo too.
  *
  * --save: what's paired, and whether it's on, last across restarts, as a real
  * device's would. --practice: on with pairing open from the start, saying yes
@@ -18,15 +22,22 @@
  *   badport, fixport          lose where the paired devices are, and find it
  *   stale                     also pair a device that's gone, last seen where
  *                             the first one is now
+ *   send PATH [NAME]          send that file, calling it NAME
+ *   take, refuse              the file being offered
+ *   cancel                    give up the transfer
+ *   nofiles, files            stop and start sharing files
  *   quit
  * What changes is printed, one line each. */
 #define _GNU_SOURCE
 #include "connekt/local.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/mman.h>
+#include <time.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -34,7 +45,12 @@
 static struct ckl_host host = { .version = CKL_VERSION, .kind = CK_KIND_PHONE, .battery = 76 };
 static struct ckl_view view;
 static int client = -1, auto_yes;
-static const char *save_file;
+static const char *save_file, *inbox;
+static int take_files, echo_files, no_files;
+static uint32_t sends, arrived_serial;
+static int arriving = -1;               /* the memory file being filled */
+static char echo_path[512], echo_name[CK_FILE_NAME];
+static time_t echo_at;
 static uint16_t lost_ports[CKL_PEERS];
 static uint32_t said_yes_serial;
 static uint8_t said_yes_to[CK_FINGERPRINT];
@@ -77,6 +93,8 @@ static void load(void)
 
 static void post_host(void)
 {
+    for (int i = 0; i < CKL_PEERS; i++)
+        host.peers[i].files = !no_files;
     struct ckl_msg m = { .type = CKL_HOST };
     m.u.host = host;
     post(&m);
@@ -96,8 +114,110 @@ static void answer(int yes)
     post(&m);
 }
 
+/* --- files -------------------------------------------------------------------------------- */
+
+static void send_file(const char *path, const char *name)
+{
+    FILE *in = fopen(path, "r");
+    int fd = memfd_create("fakephone", MFD_ALLOW_SEALING);
+    if (!in || fd < 0 || client < 0 || !host.npeers) {
+        printf("can't send %s\n", path);
+        if (in)
+            fclose(in);
+        if (fd >= 0)
+            close(fd);
+        return;
+    }
+    static char piece[65536];
+    uint32_t size = 0;
+    size_t n;
+    while ((n = fread(piece, 1, sizeof(piece), in)) > 0 && write(fd, piece, n) == (ssize_t)n)
+        size += (uint32_t)n;
+    fclose(in);
+    fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL);
+    struct ckl_msg m;
+    memset(&m, 0, sizeof(m));
+    m.type = CKL_SEND;
+    m.u.send.serial = ++sends;
+    m.u.send.size = size;
+    memcpy(m.u.send.fingerprint, host.peers[0].fingerprint, CK_FINGERPRINT);
+    snprintf(m.u.send.name, sizeof(m.u.send.name), "%s", name);
+    if (ckl_send_message(client, &m, fd, 0))
+        perror("send");
+    close(fd);
+}
+
+static void verdict(int type, uint32_t serial, int why, int fd)
+{
+    struct ckl_msg m;
+    memset(&m, 0, sizeof(m));
+    m.type = (uint32_t)type;
+    m.u.verdict.serial = serial;
+    m.u.verdict.why = (uint8_t)why;
+    if (client >= 0 && ckl_send_message(client, &m, fd, 0))
+        perror("send");
+}
+
+static void take(int yes)
+{
+    if (view.file.state != CKL_FILE_ASKING)
+        return;
+    if (!yes) {
+        verdict(CKL_TAKE, view.file.serial, CK_FILE_DECLINED, -1);
+        return;
+    }
+    if (arriving >= 0)
+        close(arriving);
+    arriving = memfd_create("fakephone", MFD_ALLOW_SEALING);
+    if (arriving < 0 || ftruncate(arriving, (off_t)view.file.size))
+        return;
+    fcntl(arriving, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL);
+    arrived_serial = view.file.serial;
+    verdict(CKL_TAKE, arrived_serial, CK_FILE_OK, arriving);
+}
+
+static void keep(const struct ckl_transfer *f)
+{
+    int why = CK_FILE_OK;
+    if (inbox) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/%s", inbox, f->name);     /* the name is a clean one */
+        FILE *out = fopen(path, "w");
+        static char piece[65536];
+        for (uint32_t at = 0; out && at < f->size;) {
+            ssize_t n = pread(arriving, piece, sizeof(piece), (off_t)at);
+            if (n <= 0 || fwrite(piece, 1, (size_t)n, out) != (size_t)n) {
+                why = CK_FILE_NOT_SAVED;
+                break;
+            }
+            at += (uint32_t)n;
+        }
+        if (!out || fclose(out))
+            why = CK_FILE_NOT_SAVED;
+        if (!why && echo_files && strncmp(f->name, "from-phone-", 11)) {
+            snprintf(echo_path, sizeof(echo_path), "%s", path);
+            snprintf(echo_name, sizeof(echo_name), "from-phone-%.*s", CK_FILE_NAME - 12, f->name);
+            echo_at = time(NULL) + 3;
+        }
+    }
+    verdict(CKL_SAVED, f->serial, why, -1);
+    close(arriving);
+    arriving = -1;
+}
+
+static void file_changes(const struct ckl_view *v)
+{
+    static const char *const state[] = { "none", "offered", "sending", "sent", "asking", "receiving",
+                                         "arrived", "done", "failed" };
+    const struct ckl_transfer *f = &v->file;
+    if (f->state != view.file.state || f->serial != view.file.serial)
+        printf("file %s in=%u name=%s size=%u why=%u\n", f->state < 9 ? state[f->state] : "?", f->incoming,
+               f->name, f->size, f->why);
+}
+
 static void print_changes(const struct ckl_view *v)
 {
+    file_changes(v);
     static const char *const state[] = { "none", "connecting", "code", "waiting", "done", "failed" };
     if (v->pair.state != view.pair.state || v->pair.serial != view.pair.serial)
         printf("pair %s code=%s name=%s why=%s\n", v->pair.state < 6 ? state[v->pair.state] : "?",
@@ -159,6 +279,15 @@ static void read_view(void)
     }
     if (new_code && auto_yes)
         answer(1);
+    static uint32_t answered;
+    if (view.file.state == CKL_FILE_ASKING && take_files && view.file.serial != answered) {
+        answered = view.file.serial;
+        take(1);
+    }
+    if (view.file.state == CKL_FILE_ARRIVED && arriving >= 0 && view.file.serial == arrived_serial) {
+        arrived_serial = 0;
+        keep(&view.file);
+    }
 }
 
 /* 0 to stop. */
@@ -167,6 +296,25 @@ static int command(char *line)
     char address[CKL_ADDRESS];
     unsigned port;
     int value;
+    char path[200], name[CK_FILE_NAME] = "";
+    if (sscanf(line, "send %199s %63[^\n]", path, name) >= 1 && !strncmp(line, "send ", 5)) {
+        const char *base = strrchr(path, '/');
+        send_file(path, name[0] ? name : base ? base + 1 : path);
+        return 1;
+    }
+    if (!strcmp(line, "take") || !strcmp(line, "refuse")) {
+        take(line[0] == 't');
+        return 1;
+    }
+    if (!strcmp(line, "cancel")) {
+        verdict(CKL_CANCEL, view.file.serial, CK_FILE_CANCELLED, -1);
+        return 1;
+    }
+    if (!strcmp(line, "nofiles") || !strcmp(line, "files")) {
+        no_files = line[0] == 'n';
+        post_host();
+        return 1;
+    }
     if (!strcmp(line, "on") || !strcmp(line, "off"))
         host.enabled = line[1] == 'n';
     else if (!strcmp(line, "pair") || !strcmp(line, "close"))
@@ -225,7 +373,13 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--auto-yes"))
             auto_yes = 1;
         else if (!strcmp(argv[i], "--practice"))
-            practice = auto_yes = 1;
+            practice = auto_yes = take_files = echo_files = 1;
+        else if (!strcmp(argv[i], "--take"))
+            take_files = 1;
+        else if (!strcmp(argv[i], "--echo"))
+            echo_files = 1;
+        else if (!strcmp(argv[i], "--inbox") && i + 1 < argc)
+            inbox = argv[++i];
         else if (!strcmp(argv[i], "--save") && i + 1 < argc)
             save_file = argv[++i];
         else if (!strcmp(argv[i], "--name") && i + 1 < argc)
@@ -253,8 +407,12 @@ int main(int argc, char **argv)
         struct pollfd fds[2] = { { 0, POLLIN, 0 }, { client >= 0 ? client : listener, POLLIN, 0 } };
         if (practice)
             fds[0].fd = -1;                 /* no commands */
-        if (poll(fds, 2, -1) < 0 && errno != EINTR)
+        if (poll(fds, 2, echo_at ? 500 : -1) < 0 && errno != EINTR)
             return 1;
+        if (echo_at && time(NULL) >= echo_at) {
+            echo_at = 0;
+            send_file(echo_path, echo_name);
+        }
         if (fds[1].revents) {
             if (client < 0) {
                 client = accept(listener, NULL, NULL);

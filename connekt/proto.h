@@ -24,6 +24,19 @@
  *   PING, PONG
  *   BYE           u8 why (CK_BYE_*), then the connection closes
  *
+ * Sending a file, one at a time in a connection, to a device whose HELLO
+ * offered CK_FEATURE_FILES. The id is the sender's choice.
+ *
+ *   FILE_OFFER    u32 id, u32 size, 32 bytes SHA-256, string name   sender
+ *   FILE_ACCEPT   u32 id                      receiver: its user said yes
+ *   FILE_DATA     u32 id, the next bytes      sender, in order
+ *   FILE_RESULT   u32 id, u8 why              receiver: no (at any time), or,
+ *                                             once it's saved, CK_FILE_OK
+ *   FILE_CANCEL   u32 id, u8 why              sender: it's giving up
+ *
+ * A file counts as sent only when the receiver says CK_FILE_OK: it has all of
+ * it, with that SHA-256, and has saved it.
+ *
  * Until a device is paired, only HELLO, the PAIR frames and BYE count, and
  * no frame may be longer than CK_FRAME_UNPAIRED. */
 #ifndef CONNEKT_PROTO_H
@@ -47,6 +60,28 @@ enum ck_kind { CK_KIND_PHONE = 1, CK_KIND_COMPUTER = 2 };
 enum ck_frame {
     CK_HELLO = 1, CK_PAIR_COMMIT, CK_PAIR_NONCE, CK_PAIR_REVEAL, CK_PAIR_CONFIRM,
     CK_STATUS, CK_PING, CK_PONG, CK_BYE,
+    CK_FILE_OFFER, CK_FILE_ACCEPT, CK_FILE_DATA, CK_FILE_RESULT, CK_FILE_CANCEL,
+};
+
+#define CK_FEATURE_FILES    1u          /* HELLO's features */
+#define CK_FILE_MAX         (64u * 1024 * 1024)
+#define CK_FILE_NAME        64          /* a file's name, NUL included */
+#define CK_FILE_PIECE       32768       /* the most FILE_DATA carries */
+
+/* Why a file didn't arrive. Only these numbers travel, never anyone's words. */
+enum ck_file_why {
+    CK_FILE_OK = 0,
+    CK_FILE_DECLINED,       /* its user said no */
+    CK_FILE_NOT_ALLOWED,    /* not shared now: locked, or someone else is logged in */
+    CK_FILE_BUSY,           /* another file is on its way */
+    CK_FILE_TOO_BIG,
+    CK_FILE_NO_SPACE,
+    CK_FILE_NOT_SAVED,      /* it arrived, but couldn't be saved */
+    CK_FILE_DAMAGED,        /* what arrived wasn't what was offered */
+    CK_FILE_CANCELLED,
+    CK_FILE_TIMEOUT,
+    CK_FILE_LOST,           /* the connection went */
+    CK_FILE_WHYS
 };
 
 enum ck_bye {
@@ -158,6 +193,43 @@ static inline void ck_clean_name(char *out, const char *in, size_t n)
         k--;
     if (!k)
         memcpy(out, "?", k = 1);
+    out[k] = '\0';
+}
+
+/* A file's name from another device, made safe to save and show: no folders
+ * (nothing before the last slash is kept), only characters FAT takes, never
+ * empty, never only dots. A long one keeps its ending. `out` holds
+ * CK_FILE_NAME. */
+static inline void ck_clean_file_name(char *out, const char *in, size_t n)
+{
+    size_t end = 0, start = 0;
+    while (end < n && in[end])
+        end++;
+    for (size_t j = 0; j < end; j++)
+        if (in[j] == '/' || in[j] == '\\')
+            start = j + 1;
+    while (start < end && (in[start] == ' ' || in[start] == '.'))
+        start++;
+    while (end > start && (in[end - 1] == ' ' || in[end - 1] == '.'))
+        end--;
+    size_t len = end - start, keep = len, tail = 0;
+    if (len > CK_FILE_NAME - 1) {
+        for (size_t j = 1; j <= 12 && j < len; j++)
+            if (in[end - j] == '.') {
+                tail = j;
+                break;
+            }
+        keep = CK_FILE_NAME - 1 - tail;
+    } else {
+        tail = 0;
+    }
+    size_t k = 0;
+    for (size_t j = 0; j < keep + tail; j++) {
+        unsigned char c = (unsigned char)in[j < keep ? start + j : end - tail + (j - keep)];
+        out[k++] = c < ' ' || c > '~' || strchr("\"*:<>?|", c) ? '_' : (char)c;
+    }
+    if (!k)
+        memcpy(out, "file", k = 4);
     out[k] = '\0';
 }
 

@@ -28,12 +28,14 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <openssl/err.h>
+#include <openssl/evp.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -48,6 +50,10 @@
 #define DIAL_MS         3000
 #define FALLBACK_MS     12000           /* the other side's wait before it dials too */
 #define BEACON_MS       2000
+#define OFFER_MS        90000           /* for the other user to say yes */
+#define STALL_MS        30000           /* a transfer that doesn't move */
+#define SAVE_MS         60000           /* to save what arrived */
+#define PIECES          8               /* of a file, in one turn of the loop */
 #define FOUND_MS        7000
 #define JUST_PAIRED_MS  5000            /* until the shell's list has it */
 #define BEACON_MAGIC    "LKCB"
@@ -73,6 +79,7 @@ struct link {
     char name[CK_NAME], address[CKL_ADDRESS];
     uint8_t kind;
     uint16_t port;                      /* where it listens */
+    uint32_t features;                  /* its HELLO's */
     int8_t battery;
     uint8_t charging, locked;
     enum pair_step step;
@@ -167,10 +174,62 @@ static void pair_begin(struct link *l, int state)
     pair_link = l;
 }
 
+/* --- the one transfer: its state ---------------------------------------------------------------- *
+ * The file is a memory file the shell made: ours to read (sending) or to fill
+ * (arriving), never to change the size of. */
+
+static struct {
+    struct ckl_transfer t;              /* as the shell sees it */
+    struct link *link;
+    uint32_t id, deadline;              /* the id on the wire */
+    uint8_t sha[32];
+    EVP_MD_CTX *hash;                   /* of what has arrived */
+    int fd;
+} xfer = { .fd = -1 };
+static uint32_t arrivals;
+
+static int xfer_active(void)
+{
+    return xfer.t.state >= CKL_FILE_OFFERED && xfer.t.state <= CKL_FILE_ARRIVED;
+}
+
+static void xfer_close(void)
+{
+    if (xfer.fd >= 0)
+        close(xfer.fd);
+    EVP_MD_CTX_free(xfer.hash);
+    xfer.fd = -1;
+    xfer.hash = NULL;
+    xfer.link = NULL;
+}
+
+/* How it ended; the shell reads it until the next one. */
+static void xfer_end(int state, int why)
+{
+    xfer.t.state = (uint8_t)state;
+    xfer.t.why = (uint8_t)why;
+    say("%s \"%s\": %s (%d)", xfer.t.incoming ? "receiving" : "sending", xfer.t.name,
+        state == CKL_FILE_DONE ? "done" : "failed", why);
+    xfer_close();
+}
+
+/* A connection is going: what depended on it fails. A file that has all
+ * arrived is still the shell's to save. */
+static void xfer_link_gone(const struct link *l)
+{
+    if (xfer.link != l)
+        return;
+    if (xfer_active() && xfer.t.state != CKL_FILE_ARRIVED)
+        xfer_end(CKL_FILE_FAILED, CK_FILE_LOST);
+    else
+        xfer.link = NULL;
+}
+
 /* --- a link's output --------------------------------------------------------------------------- */
 
 static void link_free(struct link *l)
 {
+    xfer_link_gone(l);
     if (l->ssl)
         SSL_free(l->ssl);
     close(l->fd);
@@ -236,6 +295,7 @@ static void bye(struct link *l, int code, const char *why)
         pair_failed(why);
     if (l->state == L_READY)
         say("%s disconnected: %s", l->name, why);
+    xfer_link_gone(l);
     if (queue(l, CK_BYE, &c, 1) || flush(l)) {
         link_free(l);
         return;
@@ -250,7 +310,7 @@ static void send_hello(struct link *l)
     struct ck_out o = { buf, 0, sizeof(buf), 0 };
     ck_put(&o, CK_MAGIC, 4);
     ck_put_u16(&o, CK_VERSION);
-    ck_put_u32(&o, 0);                          /* features: none yet */
+    ck_put_u32(&o, CK_FEATURE_FILES);
     ck_put_u8(&o, host.kind);
     ck_put_u16(&o, tcp_port);
     ck_put_str(&o, host.name);
@@ -303,6 +363,251 @@ static void show_code(struct link *l, const uint8_t *fp_asker, const uint8_t *fp
     pairing.port = l->port;
 }
 
+/* --- sending and receiving a file --------------------------------------------------------------- */
+
+/* FILE_RESULT or FILE_CANCEL: an id and why. */
+static void file_say(struct link *l, int type, uint32_t id, int why)
+{
+    uint8_t b[5];
+    struct ck_out o = { b, 0, sizeof(b), 0 };
+    ck_put_u32(&o, id);
+    ck_put_u8(&o, (unsigned)why);
+    send_frame(l, type, b, o.len);
+}
+
+/* Give up on it, and tell the other side if there's still a way to. */
+static void xfer_stop(int why)
+{
+    if (!xfer_active())
+        return;
+    struct link *l = xfer.link;
+    uint32_t id = xfer.id;
+    int incoming = xfer.t.incoming;
+    xfer_end(CKL_FILE_FAILED, why);
+    if (l && l->state == L_READY)
+        file_say(l, incoming ? CK_FILE_RESULT : CK_FILE_CANCEL, id, why);
+}
+
+static int why_from(unsigned w)
+{
+    return w > CK_FILE_OK && w < CK_FILE_WHYS ? (int)w : CK_FILE_CANCELLED;
+}
+
+static void arrived(void)
+{
+    uint8_t got[32];
+    if (EVP_DigestFinal_ex(xfer.hash, got, NULL) != 1 || CRYPTO_memcmp(got, xfer.sha, 32)) {
+        xfer_stop(CK_FILE_DAMAGED);
+        return;
+    }
+    xfer.t.state = CKL_FILE_ARRIVED;
+    xfer.deadline = now_ms() + SAVE_MS;
+}
+
+static void offered(struct link *l, struct ck_in *in)
+{
+    uint32_t id = ck_get_u32(in), size = ck_get_u32(in);
+    uint8_t sha[32];
+    ck_get(in, sha, sizeof(sha));
+    char raw[255], name[CK_FILE_NAME];
+    unsigned n = ck_get_u8(in);
+    ck_get(in, raw, n);
+    if (in->bad) {
+        bye(l, CK_BYE_PROTOCOL, "A broken message");
+        return;
+    }
+    ck_clean_file_name(name, raw, n);
+    const struct ckl_peer *p = peer_of(l->fp);
+    int no = !p || !p->files ? CK_FILE_NOT_ALLOWED : xfer_active() ? CK_FILE_BUSY
+           : size > CK_FILE_MAX ? CK_FILE_TOO_BIG : CK_FILE_OK;
+    if (no) {
+        file_say(l, CK_FILE_RESULT, id, no);
+        return;
+    }
+    xfer_close();
+    memset(&xfer.t, 0, sizeof(xfer.t));
+    xfer.t.state = CKL_FILE_ASKING;
+    xfer.t.incoming = 1;
+    xfer.t.serial = CKL_INCOMING | (++arrivals & 0x7fffffffu);
+    xfer.t.size = size;
+    memcpy(xfer.t.fingerprint, l->fp, CK_FINGERPRINT);
+    memcpy(xfer.t.name, name, sizeof(name));
+    memcpy(xfer.sha, sha, sizeof(sha));
+    xfer.link = l;
+    xfer.id = id;
+    xfer.deadline = now_ms() + OFFER_MS;
+}
+
+static void file_frame(struct link *l, int type, struct ck_in *in)
+{
+    if (type == CK_FILE_OFFER) {
+        offered(l, in);
+        return;
+    }
+    uint32_t id = ck_get_u32(in);
+    /* Anything about another transfer, or one that has ended, is late: ignored. */
+    if (in->bad || xfer.link != l || id != xfer.id || !xfer_active())
+        return;
+    if (type == CK_FILE_ACCEPT && !xfer.t.incoming && xfer.t.state == CKL_FILE_OFFERED) {
+        xfer.t.state = CKL_FILE_SENDING;
+        xfer.deadline = now_ms() + STALL_MS;
+    } else if (type == CK_FILE_DATA && xfer.t.incoming && xfer.t.state == CKL_FILE_RECEIVING) {
+        size_t n = in->left;
+        if (!n || n > xfer.t.size - xfer.t.moved) {
+            xfer_stop(CK_FILE_DAMAGED);
+        } else if (pwrite(xfer.fd, in->p, n, (off_t)xfer.t.moved) != (ssize_t)n ||
+                   EVP_DigestUpdate(xfer.hash, in->p, n) != 1) {
+            xfer_stop(CK_FILE_NOT_SAVED);
+        } else {
+            xfer.t.moved += (uint32_t)n;
+            xfer.deadline = now_ms() + STALL_MS;
+            if (xfer.t.moved == xfer.t.size)
+                arrived();
+        }
+    } else if (type == CK_FILE_RESULT && !xfer.t.incoming) {
+        unsigned why = ck_get_u8(in);
+        if (!in->bad && why == CK_FILE_OK && xfer.t.state == CKL_FILE_SENT)
+            xfer_end(CKL_FILE_DONE, CK_FILE_OK);
+        else
+            xfer_end(CKL_FILE_FAILED, why_from(why));
+    } else if (type == CK_FILE_CANCEL && xfer.t.incoming && xfer.t.state != CKL_FILE_ARRIVED) {
+        xfer_end(CKL_FILE_FAILED, why_from(ck_get_u8(in)));
+    }
+}
+
+/* The next pieces of the file being sent, as fast as they go. */
+static void pump(void)
+{
+    for (int i = 0; i < PIECES && xfer.t.state == CKL_FILE_SENDING; i++) {
+        struct link *l = xfer.link;
+        if (xfer.t.moved == xfer.t.size) {
+            xfer.t.state = CKL_FILE_SENT;
+            xfer.deadline = now_ms() + SAVE_MS;
+            return;
+        }
+        if (!l || l->out_len)
+            return;                     /* the last piece hasn't all gone */
+        static uint8_t b[4 + CK_FILE_PIECE];
+        struct ck_out o = { b, 0, sizeof(b), 0 };
+        ck_put_u32(&o, xfer.id);
+        size_t n = xfer.t.size - xfer.t.moved;
+        if (n > CK_FILE_PIECE)
+            n = CK_FILE_PIECE;
+        if (pread(xfer.fd, b + 4, n, (off_t)xfer.t.moved) != (ssize_t)n) {
+            xfer_stop(CK_FILE_CANCELLED);
+            return;
+        }
+        xfer.t.moved += (uint32_t)n;
+        xfer.deadline = now_ms() + STALL_MS;
+        send_frame(l, CK_FILE_DATA, b, 4 + n);      /* may end it all */
+    }
+}
+
+/* A memory file of exactly `size` bytes? */
+static int right_size(int fd, uint32_t size)
+{
+    struct stat st;
+    return fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size == (off_t)size;
+}
+
+static int digest_of(int fd, uint32_t size, uint8_t out[32])
+{
+    static uint8_t b[65536];
+    EVP_MD_CTX *h = EVP_MD_CTX_new();
+    int ok = h && EVP_DigestInit_ex(h, EVP_sha256(), NULL) == 1;
+    for (uint32_t at = 0; ok && at < size;) {
+        size_t n = size - at < sizeof(b) ? size - at : sizeof(b);
+        ok = pread(fd, b, n, (off_t)at) == (ssize_t)n && EVP_DigestUpdate(h, b, n) == 1;
+        at += (uint32_t)n;
+    }
+    ok = ok && EVP_DigestFinal_ex(h, out, NULL) == 1;
+    EVP_MD_CTX_free(h);
+    return ok ? 0 : -1;
+}
+
+/* The shell's: send this. Takes `fd`. */
+static void shell_send(const struct ckl_send *s, int fd)
+{
+    if (xfer_active()) {                /* the shell sees the other one, and knows */
+        if (fd >= 0)
+            close(fd);
+        return;
+    }
+    xfer_close();
+    memset(&xfer.t, 0, sizeof(xfer.t));
+    xfer.t.serial = s->serial;
+    xfer.t.size = s->size;
+    memcpy(xfer.t.fingerprint, s->fingerprint, CK_FINGERPRINT);
+    ck_clean_file_name(xfer.t.name, s->name, strnlen(s->name, sizeof(s->name)));
+    xfer.fd = fd;
+
+    const struct ckl_peer *p = peer_of(s->fingerprint);
+    struct link *l = ready_link(s->fingerprint);
+    uint8_t sha[32];
+    int no = !p || !p->files ? CK_FILE_NOT_ALLOWED : !l || !(l->features & CK_FEATURE_FILES) ? CK_FILE_LOST
+           : s->size > CK_FILE_MAX ? CK_FILE_TOO_BIG
+           : !right_size(fd, s->size) || digest_of(fd, s->size, sha) ? CK_FILE_CANCELLED : CK_FILE_OK;
+    if (no) {
+        xfer_end(CKL_FILE_FAILED, no);
+        return;
+    }
+    xfer.t.state = CKL_FILE_OFFERED;
+    xfer.link = l;
+    xfer.id = s->serial;
+    xfer.deadline = now_ms() + OFFER_MS;
+    uint8_t b[300];
+    struct ck_out o = { b, 0, sizeof(b), 0 };
+    ck_put_u32(&o, xfer.id);
+    ck_put_u32(&o, s->size);
+    ck_put(&o, sha, sizeof(sha));
+    ck_put_str(&o, xfer.t.name);
+    send_frame(l, CK_FILE_OFFER, b, o.len);
+}
+
+/* The shell's answer to an offer. Takes `fd`. */
+static void shell_take(const struct ckl_verdict *v, int fd)
+{
+    if (!xfer_active() || !xfer.t.incoming || xfer.t.state != CKL_FILE_ASKING || v->serial != xfer.t.serial) {
+        if (fd >= 0)
+            close(fd);
+        return;
+    }
+    if (v->why != CK_FILE_OK) {
+        if (fd >= 0)
+            close(fd);
+        xfer_stop(why_from(v->why));
+        return;
+    }
+    xfer.fd = fd;
+    xfer.hash = EVP_MD_CTX_new();
+    if (!right_size(fd, xfer.t.size) || !xfer.hash || EVP_DigestInit_ex(xfer.hash, EVP_sha256(), NULL) != 1 ||
+        !xfer.link) {
+        xfer_stop(CK_FILE_NOT_SAVED);
+        return;
+    }
+    xfer.t.state = CKL_FILE_RECEIVING;
+    xfer.deadline = now_ms() + STALL_MS;
+    uint8_t b[4];
+    struct ck_out o = { b, 0, sizeof(b), 0 };
+    ck_put_u32(&o, xfer.id);
+    send_frame(xfer.link, CK_FILE_ACCEPT, b, o.len);
+    if (xfer.t.state == CKL_FILE_RECEIVING && !xfer.t.size)
+        arrived();
+}
+
+/* The shell has saved what arrived, or couldn't. */
+static void shell_saved(const struct ckl_verdict *v)
+{
+    if (xfer.t.state != CKL_FILE_ARRIVED || v->serial != xfer.t.serial)
+        return;
+    int why = v->why == CK_FILE_OK ? CK_FILE_OK : why_from(v->why);
+    struct link *l = xfer.link;
+    uint32_t id = xfer.id;
+    xfer_end(why ? CKL_FILE_FAILED : CKL_FILE_DONE, why);
+    if (l && l->state == L_READY)
+        file_say(l, CK_FILE_RESULT, id, why);
+}
+
 /* --- what arrives ------------------------------------------------------------------------------ */
 
 static void hello(struct link *l, struct ck_in *in)
@@ -310,7 +615,7 @@ static void hello(struct link *l, struct ck_in *in)
     char magic[4];
     ck_get(in, magic, 4);
     unsigned version = ck_get_u16(in);
-    ck_get_u32(in);                             /* features */
+    uint32_t features = ck_get_u32(in);
     unsigned kind = ck_get_u8(in);
     unsigned port = ck_get_u16(in);
     ck_get_name(in, l->name);
@@ -321,6 +626,7 @@ static void hello(struct link *l, struct ck_in *in)
     }
     l->kind = (uint8_t)kind;
     l->port = (uint16_t)port;
+    l->features = features;
     l->battery = -1;
     if (l->want_pair) {
         uint8_t c[CK_HASH];
@@ -474,6 +780,8 @@ static void frame(struct link *l, int type, const uint8_t *p, size_t n)
             /* paired here, but it's pairing again: as from a stranger */
             l->step = P_WANT_COMMIT;
             asked_to_pair(l, &in);
+        } else if (type >= CK_FILE_OFFER && type <= CK_FILE_CANCEL) {
+            file_frame(l, type, &in);
         }
         break;                          /* anything else: a newer version's */
     default:
@@ -799,6 +1107,8 @@ static void switch_off(void)
     if (beacon_fd >= 0)
         close(beacon_fd);
     listener = beacon_fd = -1;
+    xfer_close();
+    memset(&xfer.t, 0, sizeof(xfer.t));
     memset(found, 0, sizeof(found));
     memset(heard, 0, sizeof(heard));
     memset(dials, 0, sizeof(dials));
@@ -852,6 +1162,12 @@ static void new_host(const struct ckl_host *h)
         else if (was.battery != host.battery || was.charging != host.charging || was.locked != host.locked)
             send_status(l);
     }
+    /* No longer shared with it (locked, another user, forgotten): stop. */
+    if (xfer_active() && xfer.t.state != CKL_FILE_ARRIVED) {
+        const struct ckl_peer *p = peer_of(xfer.t.fingerprint);
+        if (!p || !p->files)
+            xfer_stop(CK_FILE_NOT_ALLOWED);
+    }
 }
 
 static void shell_dial(const struct ckl_dial *d)
@@ -895,14 +1211,32 @@ static void shell_answer(const struct ckl_answer *a)
 static void host_read(void)
 {
     static struct ckl_msg m;
-    ssize_t n = recv(host_fd, &m, sizeof(m), MSG_DONTWAIT | MSG_TRUNC);
+    int fd;
+    ssize_t n = ckl_receive(host_fd, &m, &fd, MSG_DONTWAIT);
     if (n < 0 && (errno == EAGAIN || errno == EINTR))
         return;
     if (n < (ssize_t)sizeof(m.type) || (size_t)n != ckl_size(m.type)) {
+        if (fd >= 0)
+            close(fd);
         host_lost();
         return;
     }
-    if (m.type == CKL_HOST && m.u.host.version == CKL_VERSION)
+    if (m.type == CKL_SEND) {
+        shell_send(&m.u.send, fd);
+        return;
+    }
+    if (m.type == CKL_TAKE) {
+        shell_take(&m.u.verdict, fd);
+        return;
+    }
+    if (fd >= 0)
+        close(fd);                      /* only those two come with one */
+    if (m.type == CKL_SAVED)
+        shell_saved(&m.u.verdict);
+    else if (m.type == CKL_CANCEL) {
+        if (m.u.verdict.serial == xfer.t.serial)
+            xfer_stop(CK_FILE_CANCELLED);
+    } else if (m.type == CKL_HOST && m.u.host.version == CKL_VERSION)
         new_host(&m.u.host);
     else if (m.type == CKL_DIAL)
         shell_dial(&m.u.dial);
@@ -976,8 +1310,15 @@ static void send_view(uint32_t now)
         o->battery = l->battery;
         o->charging = l->charging;
         o->locked = l->locked;
+        o->takes_files = (l->features & CK_FEATURE_FILES) != 0;
     }
     v->pair = pairing;
+    v->file = xfer.t;
+    /* While it moves, tell of every hundredth, not of every piece. */
+    if (v->file.moved < v->file.size) {
+        uint32_t step = v->file.size / 100 + 1;
+        v->file.moved -= v->file.moved % step;
+    }
     if (view_sent && !memcmp(v, &sent_view, sizeof(*v)))
         return;
     if (send(host_fd, &m, ckl_size(CKL_VIEW), MSG_DONTWAIT | MSG_NOSIGNAL) == (ssize_t)ckl_size(CKL_VIEW)) {
@@ -992,6 +1333,8 @@ static void send_view(uint32_t now)
 
 static void timers(uint32_t now)
 {
+    if (xfer_active() && passed(xfer.deadline, now))
+        xfer_stop(CK_FILE_TIMEOUT);
     for (int i = 0; i < LINKS; i++) {
         struct link *l = &links[i];
         if (l->state == L_FREE)
@@ -1039,6 +1382,7 @@ static void run(void)
             dial_peers(now);
         }
         timers(now);
+        pump();
         if (host_fd >= 0)
             send_view(now);
 
@@ -1055,7 +1399,8 @@ static void run(void)
             struct link *l = &links[i];
             if (l->state == L_FREE)
                 continue;
-            short ev = l->state == L_CONNECTING ? POLLOUT : (short)(POLLIN | (l->want_write ? POLLOUT : 0));
+            int more = l->want_write || (xfer.link == l && xfer.t.state == CKL_FILE_SENDING);
+            short ev = l->state == L_CONNECTING ? POLLOUT : (short)(POLLIN | (more ? POLLOUT : 0));
             whose[n] = l;
             fds[n++] = (struct pollfd){ l->fd, ev, 0 };
         }

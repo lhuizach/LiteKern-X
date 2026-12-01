@@ -6,6 +6,11 @@
  * the other paired devices are in a list under it. A click (or Up and Down)
  * chooses a card or a row, for Forget.
  *
+ * A file another device offers takes over the window (the shell opens it):
+ * Save or Decline. Save takes nothing for the first moment, so that a click
+ * or key meant for something else can't say it. The main screen shows the
+ * file on its way, or how the last one ended.
+ *
  * Keys: Enter is the screen's main button, Escape goes back. On the code, Y
  * and N answer: Enter doesn't, so that it can't be said by accident. What
  * it shows is logged ("user: connekt: ...") for the tests, never the code's
@@ -20,13 +25,14 @@
 #include "sdk/kern86.h"
 
 #define REFRESH_MS  500
+#define GUARD_MS    1200        /* before Save counts */
 #define CARDS       2           /* more than this connected at once: the rest join the list */
 #define CARD_H      68
 #define CARD_GAP    8
 #define CARDS_Y     40
 #define GREEN       0x2ec27eu   /* Adwaita's, for "connected" */
 
-enum screen { S_UNAVAILABLE, S_OFF, S_HOME, S_PAIR, S_CODE, S_WAIT, S_RESULT };
+enum screen { S_UNAVAILABLE, S_OFF, S_HOME, S_PAIR, S_CODE, S_WAIT, S_RESULT, S_OFFER };
 
 static struct k86_window win;
 static struct gfx_surface canvas;
@@ -35,7 +41,7 @@ static int pairing;                     /* the pairing screens are up */
 static enum screen screen, logged = (enum screen)-1;
 static int logged_paired = -1;
 static struct wg_list list;
-static struct wg_button buttons[3];
+static struct wg_button buttons[4];
 static int nbuttons;
 static struct wg_entry address;
 static struct wg_dialog dialog;
@@ -52,6 +58,8 @@ static int label_y;
 static uint8_t chosen_id[K86_CONNEKT_ID];
 static int has_chosen;
 static char logged_cards[CARDS * 36];
+static uint32_t offer_since, offer_serial, told_serial;
+static int file_shown;                  /* the main screen has a line about a file */
 
 static void copy(char *dst, const char *src, int size)
 {
@@ -96,6 +104,10 @@ static void about(char *s, int size, const struct k86_connekt_device *d)
     }
     if (d->locked)
         append(s, ", locked", size);
+    if (d->connected && d->unowned)
+        append(s, ". Pair it again to send files", size);
+    else if (d->connected && !d->mine)
+        append(s, ". Paired by another user: no files", size);
 }
 
 /* A list's row i: on the main screen, the devices under the cards. */
@@ -153,6 +165,8 @@ static enum screen which(void)
         return S_UNAVAILABLE;
     if (!now.enabled)
         return S_OFF;
+    if (now.file_state == K86_CONNEKT_FILE_ASKING)
+        return S_OFFER;
     if (!pairing)
         return S_HOME;
     switch (now.pair_state) {
@@ -189,7 +203,7 @@ static void layout(void)
             y += CARD_H + CARD_GAP;
         label_y = y + 6;
         top = label_y + 22;
-        int bottom = bar_y - (now.may_change ? 12 : 30);
+        int bottom = bar_y - (now.may_change && !file_shown ? 12 : 30);
         list.r = (struct gfx_rect){ x, top, w, bottom - top };
     } else if (screen == S_PAIR) {
         address.r = (struct gfx_rect){ x, bar_y - 34 - 16, 260, 34 };
@@ -202,11 +216,19 @@ static void layout(void)
 }
 
 /* The buttons and widgets of the screen now showing. */
+static int file_moving(void)
+{
+    return now.file_state == K86_CONNEKT_FILE_WAITING || now.file_state == K86_CONNEKT_FILE_SENDING ||
+           now.file_state == K86_CONNEKT_FILE_FINISHING || now.file_state == K86_CONNEKT_FILE_RECEIVING;
+}
+
 static void arrange(void)
 {
     enum screen s = which();
-    int same = s == screen && nbuttons;
+    int same = s == screen && nbuttons && (s != S_HOME || nbuttons == 3 + file_moving()) &&
+               (s != S_OFFER || now.file_serial == offer_serial);
     screen = s;
+    file_shown = now.file_state != K86_CONNEKT_FILE_NONE;
     if (!same) {
         nbuttons = 0;
         list.selected = -1;
@@ -219,6 +241,15 @@ static void arrange(void)
             button("Pair a Device", WG_BUTTON_SUGGESTED);
             button("Forget", WG_BUTTON_NORMAL);
             button("Turn Off", WG_BUTTON_NORMAL);
+            if (file_moving())
+                button("Cancel Transfer", WG_BUTTON_NORMAL);
+            break;
+        case S_OFFER:
+            button("Save", WG_BUTTON_SUGGESTED);
+            button("Decline", WG_BUTTON_NORMAL);
+            offer_since = k86_uptime_ms();
+            offer_serial = now.file_serial;
+            k86_logf("connekt: offer %s from %s, %u bytes", now.file_name, now.file_device, now.file_size);
             break;
         case S_PAIR:
             button("Connect", WG_BUTTON_SUGGESTED);
@@ -259,7 +290,8 @@ static void arrange(void)
     }
     layout();
     if (screen != logged || now.ndevices != logged_paired) {
-        static const char *const name[] = { "unavailable", "off", "home", "pair", "code", "waiting", "result" };
+        static const char *const name[] = { "unavailable", "off", "home", "pair", "code", "waiting", "result",
+                                             "offer" };
         k86_logf("connekt: screen %s, %d paired, may change %d", name[screen], now.ndevices, now.may_change);
         if (screen == S_RESULT)
             k86_logf("connekt: %s", now.pair_state == K86_CONNEKT_PAIR_DONE ? "paired" : now.pair_message);
@@ -272,6 +304,11 @@ static void arrange(void)
         if (i)
             append(names, ", ", sizeof(names));
         append(names, now.devices[order[i]].name, sizeof(names));
+    }
+    if ((now.file_state == K86_CONNEKT_FILE_DONE || now.file_state == K86_CONNEKT_FILE_FAILED) &&
+        now.file_serial != told_serial) {
+        told_serial = now.file_serial;
+        k86_logf("connekt: file %s: %s", now.file_name, now.file_message);
     }
     if (screen == S_HOME && strcmp(names, logged_cards)) {
         k86_logf("connekt: cards: %s", names[0] ? names : "none");
@@ -308,6 +345,46 @@ static void draw_card(int i)
               TEXT_BOLD, t->light ? 0x1b7f4cu : GREEN);
 }
 
+static void size_words(char *s, int max, uint32_t bytes)
+{
+    s[0] = '\0';
+    if (bytes < 1024) {
+        append_number(s, (int)bytes, max);
+        append(s, bytes == 1 ? " byte" : " bytes", max);
+    } else if (bytes < 1024 * 1024) {
+        append_number(s, (int)((bytes + 512) / 1024), max);
+        append(s, " KB", max);
+    } else {
+        append_number(s, (int)((bytes + 512 * 1024) / (1024 * 1024)), max);
+        append(s, " MB", max);
+    }
+}
+
+/* The main screen's line about the file: how it's going, or how it ended. */
+static void file_line(char *s, int max)
+{
+    int moving = now.file_state == K86_CONNEKT_FILE_SENDING || now.file_state == K86_CONNEKT_FILE_RECEIVING;
+    s[0] = '\0';
+    if (now.file_state == K86_CONNEKT_FILE_DONE || now.file_state == K86_CONNEKT_FILE_FAILED) {
+        append(s, now.file_name, max);
+        append(s, ": ", max);
+        append(s, now.file_message, max);
+        return;
+    }
+    append(s, now.file_state == K86_CONNEKT_FILE_WAITING ? "Waiting for " :
+              now.file_incoming ? "Receiving " : "Sending ", max);
+    if (now.file_state == K86_CONNEKT_FILE_WAITING) {
+        append(s, now.file_device, max);
+        append(s, " to take ", max);
+    }
+    append(s, now.file_name, max);
+    if (moving && now.file_size) {
+        append(s, ": ", max);
+        append_number(s, (int)((uint64_t)now.file_moved * 100 / now.file_size), max);
+        append(s, "%", max);
+    }
+}
+
 static void draw_home(void)
 {
     const struct theme *t = theme_get();
@@ -334,7 +411,11 @@ static void draw_home(void)
         line(label_y, "Other paired devices", TEXT_SMALL, t->fg_dim);
         wg_list_draw(&canvas, &list);
     }
-    if (!now.listening)
+    if (file_shown) {
+        file_line(text, sizeof(text));
+        line(buttons[0].r.y - 24, text, TEXT_BODY,
+             now.file_state == K86_CONNEKT_FILE_FAILED ? t->destructive : t->fg);
+    } else if (!now.listening)
         line(buttons[0].r.y - 24, "Others can't reach this computer: is another program using its port?",
              TEXT_SMALL, t->destructive);
 }
@@ -346,7 +427,7 @@ static void draw(void)
     gfx_fill_rect(&canvas, 0, 0, canvas.w, canvas.h, t->window_bg);
     if (screen != S_HOME)               /* there the cards come first */
         line(20, screen == S_PAIR ? "Pair a Device" : screen == S_CODE || screen == S_WAIT ? "Compare the Codes"
-                 : "LiteConnekt", TEXT_HEADING, t->fg);
+                 : screen == S_OFFER ? "A File for You" : "LiteConnekt", TEXT_HEADING, t->fg);
     int y = 56;
     switch (screen) {
     case S_UNAVAILABLE:
@@ -359,6 +440,16 @@ static void draw(void)
     case S_HOME:
         draw_home();
         break;
+    case S_OFFER: {
+        copy(text, now.file_device, sizeof(text));
+        append(text, " wants to send you a file:", sizeof(text));
+        line(y, text, TEXT_BODY, t->fg);
+        line(y + 40, now.file_name, TEXT_HEADING, t->fg);
+        size_words(text, sizeof(text), now.file_size);
+        line(y + 76, text, TEXT_BODY, t->fg_dim);
+        line(y + 112, "If you save it, it goes in your Documents/Received folder.", TEXT_BODY, t->fg_dim);
+        break;
+    }
     case S_PAIR:
         line(y, "Open Pair a Device on the other one too.", TEXT_BODY, t->fg);
         if (now.pair_state == K86_CONNEKT_PAIR_CONNECTING)
@@ -395,7 +486,7 @@ static void draw(void)
         }
         break;
     }
-    if (!now.may_change && (screen == S_OFF || screen == S_HOME))
+    if (!now.may_change && !file_shown && (screen == S_OFF || screen == S_HOME))
         text_draw(&canvas, list.r.x, buttons[0].r.y - 22, "Only an admin can change this.", TEXT_SMALL, t->fg_dim);
     for (int i = 0; i < nbuttons; i++)
         wg_button_draw(&canvas, &buttons[i]);
@@ -416,6 +507,7 @@ static int call(int op, const struct k86_connekt *with)
         memcpy(c.id, with->id, sizeof(c.id));
         memcpy(c.code, with->code, sizeof(c.code));
         memcpy(c.address, with->address, sizeof(c.address));
+        c.serial = with->serial;
     }
     int err = k86_connekt(&c);
     if (err != -ENOSYS)
@@ -527,6 +619,12 @@ static void press(int i)
             open_pairing();
         } else if (i == 1) {
             ask_forget();
+        } else if (i == 3) {
+            static struct k86_connekt with;
+            memset(&with, 0, sizeof(with));
+            with.serial = now.file_serial;
+            call(K86_CONNEKT_CANCEL, &with);
+            refresh(1);
         } else {
             call(K86_CONNEKT_OFF, 0);
             refresh(1);
@@ -541,6 +639,16 @@ static void press(int i)
     case S_CODE:
         answer(i == 0);
         break;
+    case S_OFFER: {
+        if (i == 0 && k86_uptime_ms() - offer_since < GUARD_MS)
+            break;                      /* it has only just appeared */
+        static struct k86_connekt with;
+        memset(&with, 0, sizeof(with));
+        with.serial = offer_serial;     /* the file on the screen, no other */
+        call(i == 0 ? K86_CONNEKT_TAKE : K86_CONNEKT_DECLINE, &with);
+        refresh(1);
+        break;
+    }
     case S_WAIT:
         close_pairing();
         break;
@@ -564,6 +672,13 @@ static void key(const struct key_event *k)
     }
     if (!k->pressed)
         return;
+    if (screen == S_OFFER) {
+        if (k->ascii == 'y' || k->ascii == 'Y')
+            press(0);
+        else if (k->ascii == 'n' || k->ascii == 'N' || k->key == KEY_ESC)
+            press(1);
+        return;
+    }
     if (screen == S_CODE) {
         if (k->ascii == 'y' || k->ascii == 'Y')
             press(0);

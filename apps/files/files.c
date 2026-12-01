@@ -15,6 +15,10 @@
  * Left/Right going to the folder's previous/next one, and Set Wallpaper
  * makes one the desktop's (Set Lock Screen, the lock screen's). Other files say they can't be shown yet.
  *
+ * With LiteConnekt (the Debian build), a chosen or viewed file can be sent to
+ * a paired device: the header's Send button, or Ctrl+S. The button is there
+ * only when a device can take it.
+ *
  * Everything goes through sdk/kern86.h: the window is a canvas it draws with
  * the kernel's widgets, and the disks are reached by path. Actions are
  * logged ("user: files: ...") for the tests. */
@@ -36,6 +40,12 @@
 #define LOCK_ID 3
 #define LITEKERN_ID 4
 #define LINUX_ID 5
+#define SEND_ID 6
+#ifdef LKX_CONNEKT
+#define IDLE_TIMER_MS 1000              /* to see whether a device can take files */
+#else
+#define IDLE_TIMER_MS 0
+#endif
 #define LINUX_DISK "Linux files"       /* the name the Debian build gives it, last of the disks */
 
 struct item {
@@ -382,6 +392,47 @@ static void draw_dirty(void)
         }
 }
 
+/* --- LiteConnekt ------------------------------------------------------------------ */
+
+#ifdef LKX_CONNEKT
+static struct k86_connekt connekt;      /* as last asked */
+static int send_shown;                  /* the header has the Send button */
+static int send_phone;                  /* what would take the file is a phone */
+static uint32_t sending;                /* the file we sent, until its end is told; 0 none */
+
+static void connekt_ask(void)
+{
+    memset(&connekt, 0, sizeof(connekt));
+    connekt.op = K86_CONNEKT_STATUS;
+    if (k86_connekt(&connekt))
+        memset(&connekt, 0, sizeof(connekt));
+}
+
+/* The file that would be sent now, or NULL. */
+static const char *to_send(void)
+{
+    if (dialog_for != NONE || viewing == 3)
+        return 0;
+    if (viewing)
+        return view_name;
+    if (vol < 0 || list.selected < 0 || list.selected >= nitems || items[list.selected].e.is_dir)
+        return 0;
+    return items[list.selected].e.name;
+}
+
+static int can_send(void)
+{
+    int can = 0;
+    send_phone = 0;
+    for (int i = 0; i < connekt.ndevices && i < K86_CONNEKT_DEVICES; i++)
+        if (connekt.devices[i].files) {
+            can = 1;
+            send_phone |= connekt.devices[i].phone;
+        }
+    return can && to_send() != 0;
+}
+#endif
+
 /* --- moving around ---------------------------------------------------------------- */
 
 static void show_header(void)
@@ -414,6 +465,16 @@ static void show_header(void)
             h.nbuttons++;
         }
     }
+#ifdef LKX_CONNEKT
+    send_shown = can_send();
+    if (send_shown && h.nbuttons < K86_MAX_BUTTONS) {
+        h.buttons[h.nbuttons].side = 1;
+        h.buttons[h.nbuttons].id = SEND_ID;
+        append(h.buttons[h.nbuttons].label, send_phone ? "Send to Phone" : "Send to Device",
+               h.buttons[h.nbuttons].label + 16);
+        h.nbuttons++;
+    }
+#endif
     k86_header(&h);
 }
 
@@ -720,7 +781,7 @@ static void install_tick(void)
     was = deb;
     deb_call(K86_DEB_STATUS);
     if (deb.state != K86_DEB_CHECKING && deb.state != K86_DEB_INSTALLING)
-        k86_timer_set(0);
+        k86_timer_set(IDLE_TIMER_MS);
     if (deb.state == was.state && !strcmp(deb.message, was.message)) {
         if (strcmp(deb.progress, was.progress))
             install_busy();                 /* only the loader's line */
@@ -822,7 +883,7 @@ static void leave_install(void)
     memset(first_choice, 0, sizeof(first_choice));
     forget_password();
     dialog_for = NONE;
-    k86_timer_set(0);
+    k86_timer_set(IDLE_TIMER_MS);
     deb_call(K86_DEB_CLOSE);                /* an installation under way carries on */
     k86_busy(0);
 }
@@ -1099,10 +1160,94 @@ static void dialog_choice(int choice)
     }
 }
 
+/* --- sending ------------------------------------------------------------------------------ */
+
+#ifdef LKX_CONNEKT
+static void file_status(const char *a, const char *b, const char *c, int error)
+{
+    char text[96], *end = text + sizeof(text);
+    append(append(append(text, a, end), b, end), c, end);
+    set_status(text, error);
+    if (!viewing)
+        draw_status();
+}
+
+static void send_file(void)
+{
+    const char *name = to_send();
+    if (!name || !can_send())
+        return;
+    static struct k86_connekt c;
+    memset(&c, 0, sizeof(c));
+    c.op = K86_CONNEKT_SEND;
+    c.vol = vol;
+    append(c.folder, path, c.folder + sizeof(c.folder));
+    append(c.file, name, c.file + sizeof(c.file));
+    k86_busy("Getting the file ready" TEXT_ELLIPSIS);
+    int err = k86_connekt(&c);
+    k86_busy(0);
+    k86_logf("files: send %s (%d)", name, err);
+    if (err) {
+        sending = 0;
+        file_status(err == -ENODEV ? "No device can take files now."
+                    : err == -EBUSY ? "A file is already on its way."
+                    : err == -EFBIG ? "Only files up to 64 MB can be sent."
+                    : err == -EACCES ? "That file can't be shared." : "That file couldn't be sent.", "", "", 1);
+        return;
+    }
+    sending = c.file_serial;
+    file_status("Sending ", c.file_name, TEXT_ELLIPSIS, 0);
+}
+
+/* Once a second: whether Send belongs in the header, and how ours is doing. */
+static void connekt_tick(void)
+{
+    connekt_ask();
+    if (can_send() != send_shown)
+        show_header();
+    if (!sending || connekt.file_serial != sending || connekt.file_incoming)
+        return;
+    if (connekt.file_state == K86_CONNEKT_FILE_DONE) {
+        sending = 0;
+        k86_logf("files: sent %s", connekt.file_name);
+        file_status(connekt.file_message, "", "", 0);
+    } else if (connekt.file_state == K86_CONNEKT_FILE_FAILED) {
+        sending = 0;
+        k86_logf("files: not sent: %s", connekt.file_message);
+        file_status("Not sent. ", connekt.file_message, "", 1);
+    } else if (connekt.file_state == K86_CONNEKT_FILE_SENDING && connekt.file_size) {
+        char percent[8];
+        append(append_num(percent, (uint32_t)((uint64_t)connekt.file_moved * 100 / connekt.file_size),
+                          percent + sizeof(percent)), "%", percent + sizeof(percent));
+        file_status("Sending ", connekt.file_name, ": ", 0);
+        char *end = status + sizeof(status);
+        append(status + strlen(status), percent, end);
+        if (!viewing)
+            draw_status();
+    } else if (connekt.file_state == K86_CONNEKT_FILE_WAITING) {
+        file_status("Waiting for ", connekt.file_device, " to take it" TEXT_ELLIPSIS, 0);
+    }
+}
+
+/* After anything that may change what's chosen. */
+static void connekt_header(void)
+{
+    if (can_send() != send_shown)
+        show_header();
+}
+#endif
+
 /* --- events ---------------------------------------------------------------------------- */
 
 static void key(const struct key_event *k)
 {
+#ifdef LKX_CONNEKT
+    if (k->pressed && k->key == 0x01f && (k->mods & MOD_CTRL)) {    /* Ctrl+S */
+        connekt_ask();
+        send_file();
+        return;
+    }
+#endif
     if (viewing == 3) {
         if (!k->pressed)
             return;
@@ -1234,6 +1379,10 @@ int main(void)
             depth += *p == '/';
         k86_logf("files: open home %s", home);
     }
+#ifdef LKX_CONNEKT
+    connekt_ask();
+    k86_timer_set(IDLE_TIMER_MS);
+#endif
     refresh(0);
 
     for (;;) {
@@ -1256,10 +1405,17 @@ int main(void)
                 set_wallpaper(K86_WALLPAPER_DESKTOP);
             else if (ev.id == LOCK_ID && viewing == 2)
                 set_wallpaper(K86_WALLPAPER_LOCK);
+#ifdef LKX_CONNEKT
+            else if (ev.id == SEND_ID)
+                send_file();
+#endif
             break;
         case K86_EVENT_TIMER:
             if (viewing == 3 && dialog_for == NONE)
                 install_tick();
+#ifdef LKX_CONNEKT
+            connekt_tick();
+#endif
             break;
         case K86_EVENT_THEME:
             if (viewing == 3)
@@ -1275,5 +1431,8 @@ int main(void)
         case K86_EVENT_CLOSE:   return 0;
         default:                break;
         }
+#ifdef LKX_CONNEKT
+        connekt_header();
+#endif
     }
 }

@@ -34,6 +34,12 @@ struct wm_window;
 /* After boot: the apps, the clock and the wallpaper, then the desktop. */
 void desktop_start(void);
 
+#ifdef LKX_CONNEKT
+/* Open the app whose program is `program`, or bring it to the front: for a
+ * question the user must answer (LiteConnekt: a file is offered). */
+void desktop_show_app(const char *program);
+#endif
+
 /* 1 once desktop_start() has finished. */
 int desktop_started(void);
 

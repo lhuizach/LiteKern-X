@@ -9,6 +9,16 @@
  *     huge          a frame too big for a stranger: refused
  *     early         speak before saying hello: refused
  *     garbage       bytes that aren't TLS: closed
+ *     early-file    offer a file without being paired: refused
+ *   attacker KEY PORT send CASE
+ *     pair properly (the device's user says yes), then send badly. CASE:
+ *     wrong-bytes   not what the SHA-256 promised
+ *     too-much      more than the size offered
+ *     half          hang up half way
+ *     huge-offer    over the most a file may be
+ *     unasked       data before it was accepted
+ *     broken        an offer that makes no sense
+ *     names         the name given by the environment's FILE_NAME, sent well
  *   attacker KEY PORT middle TARGET
  *     sit between: accept one device on PORT, and pair with it and with the
  *     one on TARGET at once, so that each shows a code. They must differ.
@@ -22,6 +32,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <openssl/err.h>
+#include <openssl/evp.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -132,6 +143,103 @@ static void expect_refusal(SSL *s, int why)
         die("closed without saying why");
 }
 
+/* The next frame that isn't a STATUS or a PING. */
+static int next_frame(SSL *s, uint8_t *p, uint32_t *n)
+{
+    int type;
+    while ((type = get_frame(s, p, n)) == CK_STATUS || type == CK_PING || type == CK_PONG)
+        ;
+    return type;
+}
+
+static void offer(SSL *s, uint32_t id, uint32_t size, const void *content, uint32_t len, const char *name)
+{
+    uint8_t buf[512], sha[32];
+    EVP_Digest(content, len, sha, NULL, EVP_sha256(), NULL);
+    struct ck_out o = { buf, 0, sizeof(buf), 0 };
+    ck_put_u32(&o, id);
+    ck_put_u32(&o, size);
+    ck_put(&o, sha, sizeof(sha));
+    ck_put_str(&o, name);
+    put_frame(s, CK_FILE_OFFER, buf, (uint32_t)o.len);
+}
+
+static void data(SSL *s, uint32_t id, const void *bytes, uint32_t n)
+{
+    uint8_t buf[900];
+    struct ck_out o = { buf, 0, sizeof(buf), 0 };
+    ck_put_u32(&o, id);
+    ck_put(&o, bytes, n);
+    put_frame(s, CK_FILE_DATA, buf, (uint32_t)o.len);
+}
+
+/* The next frame must be FILE_RESULT saying this. */
+static void result(SSL *s, int why)
+{
+    uint8_t p[1000];
+    uint32_t n;
+    if (next_frame(s, p, &n) != CK_FILE_RESULT || n < 5 || p[4] != why) {
+        printf("attacker: wanted the answer %d, got %d\n", why, n >= 5 ? p[4] : -1);
+        exit(1);
+    }
+}
+
+static void accepted(SSL *s)
+{
+    uint8_t p[1000];
+    uint32_t n;
+    if (next_frame(s, p, &n) != CK_FILE_ACCEPT)
+        die("it didn't take the offer");
+}
+
+static int send_badly(SSL *s, const char *what)
+{
+    static char good[800], other[800];
+    memset(good, 'g', sizeof(good));
+    memset(other, 'b', sizeof(other));
+    if (!strcmp(what, "huge-offer")) {
+        offer(s, 1, CK_FILE_MAX + 1, good, 1, "huge.bin");
+        result(s, CK_FILE_TOO_BIG);
+    } else if (!strcmp(what, "broken")) {
+        uint8_t p[1000];
+        uint32_t n;
+        put_frame(s, CK_FILE_OFFER, "short", 5);
+        if (next_frame(s, p, &n) != CK_BYE || n < 1 || p[0] != CK_BYE_PROTOCOL)
+            die("a broken offer wasn't refused");
+    } else if (!strcmp(what, "unasked")) {
+        data(s, 9, good, 100);          /* for nothing: ignored */
+        offer(s, 9, 100, good, 100, "unasked.bin");
+        data(s, 9, other, 100);         /* before the yes: ignored */
+        accepted(s);
+        data(s, 9, good, 100);
+        result(s, CK_FILE_OK);
+    } else if (!strcmp(what, "wrong-bytes")) {
+        offer(s, 2, sizeof(good), good, sizeof(good), "wrong.bin");
+        accepted(s);
+        data(s, 2, other, sizeof(other));
+        result(s, CK_FILE_DAMAGED);
+    } else if (!strcmp(what, "too-much")) {
+        offer(s, 3, 100, good, 100, "toomuch.bin");
+        accepted(s);
+        data(s, 3, good, 101);
+        result(s, CK_FILE_DAMAGED);
+    } else if (!strcmp(what, "half")) {
+        offer(s, 4, sizeof(good), good, sizeof(good), "half.bin");
+        accepted(s);
+        data(s, 4, good, 400);
+        sleep(1);
+    } else if (!strcmp(what, "names")) {
+        const char *name = getenv("FILE_NAME");
+        offer(s, 5, 100, good, 100, name ? name : "x");
+        accepted(s);
+        data(s, 5, good, 100);
+        result(s, CK_FILE_OK);
+    } else {
+        die("unknown case");
+    }
+    return 0;
+}
+
 static int middle(SSL_CTX *ctx, const struct ck_identity *me, int port, int target)
 {
     int l = socket(AF_INET, SOCK_STREAM, 0), one = 1;
@@ -211,6 +319,27 @@ int main(int argc, char **argv)
     }
     expect(s, CK_HELLO, p);
     hello(s);
+    if (!strcmp(what, "early-file")) {
+        offer(s, 1, 4, "evil", 4, "evil.txt");
+        expect_refusal(s, CK_BYE_PROTOCOL);
+        return 0;
+    }
+    if (!strcmp(what, "send") && argc == 5) {
+        uint8_t nb[CK_NONCE];
+        uint32_t n;
+        ck_pair_nonce(na);
+        ck_pair_commitment(c, na, me.fingerprint, fp);
+        put_frame(s, CK_PAIR_COMMIT, c, sizeof(c));
+        expect(s, CK_PAIR_NONCE, nb);
+        put_frame(s, CK_PAIR_REVEAL, na, sizeof(na));
+        put_frame(s, CK_PAIR_CONFIRM, "", 0);
+        if (next_frame(s, p, &n) != CK_PAIR_CONFIRM)
+            die("it didn't say yes");
+        uint8_t status[3] = { 50, 0, 0 };
+        put_frame(s, CK_STATUS, status, sizeof(status));
+        sleep(1);                       /* for its shell to save the pairing */
+        return send_badly(s, argv[4]);
+    }
     if (!strcmp(what, "stranger")) {
         uint32_t n;
         int type;

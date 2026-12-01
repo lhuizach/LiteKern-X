@@ -47,9 +47,10 @@ trap 'exit 1' INT TERM
 
 # A new LiteKern X disk, with nobody's files or settings on it.
 # FAT_MB: the area for files and settings, which the Makefile leaves out when
-# building anywhere but build/. Without it nothing is kept.
-( cd "$repo" && make -s BUILD="$work/disk" EXTRA_APPS= FAT_MB=64 KEYBOARD="$keyboard""$work/disk/litekernx.img" )
-[ "$(stat -c %s "$work/disk/litekernx.img")" -gt $((64 * 1024 * 1024)) ] ||
+# building anywhere but build/. Without it nothing is kept. 256: room for
+# files that arrive through LiteConnekt, which can be 64 MB each.
+( cd "$repo" && make -s BUILD="$work/disk" EXTRA_APPS= FAT_MB=256 KEYBOARD="$keyboard" "$work/disk/litekernx.img" )
+[ "$(stat -c %s "$work/disk/litekernx.img")" -gt $((256 * 1024 * 1024)) ] ||
     { echo "the new LiteKern X disk has no area for files" >&2; exit 1; }
 
 truncate -s "$size" "$out"
