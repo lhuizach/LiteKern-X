@@ -16,6 +16,8 @@
  *   yes, no                   the codes match, or don't
  *   battery N, lock, unlock, forget
  *   badport, fixport          lose where the paired devices are, and find it
+ *   stale                     also pair a device that's gone, last seen where
+ *                             the first one is now
  *   quit
  * What changes is printed, one line each. */
 #define _GNU_SOURCE
@@ -175,7 +177,12 @@ static int command(char *line)
         host.battery = (int8_t)value;
     else if (!strcmp(line, "forget"))
         host.npeers = 0;
-    else if (!strcmp(line, "badport"))
+    else if (!strcmp(line, "stale") && host.npeers && host.npeers < CKL_PEERS) {
+        struct ckl_peer *p = &host.peers[host.npeers++];
+        *p = host.peers[0];
+        memset(p->fingerprint, 0xee, CK_FINGERPRINT);
+        strcpy(p->name, "Gone");
+    } else if (!strcmp(line, "badport"))
         for (int i = 0; i < host.npeers; i++)
             lost_ports[i] = host.peers[i].port, host.peers[i].port = 1;
     else if (!strcmp(line, "fixport"))

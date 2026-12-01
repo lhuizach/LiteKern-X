@@ -68,6 +68,8 @@ struct link {
     uint32_t started, last_in, last_ping, deadline, grace_until;
     uint8_t fp[CK_FINGERPRINT];
     int have_fp;
+    uint8_t wanted[CK_FINGERPRINT];     /* dialling a paired device: only it will do */
+    int has_wanted;
     char name[CK_NAME], address[CKL_ADDRESS];
     uint8_t kind;
     uint16_t port;                      /* where it listens */
@@ -542,6 +544,12 @@ static void handshake(struct link *l)
         drop(l, "That's this device");
         return;
     }
+    /* Someone else is at that address now (even another paired device, which
+     * has its own connection): hang up before saying anything. */
+    if (l->has_wanted && memcmp(l->fp, l->wanted, CK_FINGERPRINT)) {
+        drop(l, "Another device answered");
+        return;
+    }
     l->state = L_HELLO;
     send_hello(l);
 }
@@ -646,9 +654,8 @@ static void dial_peers(uint32_t now)
             const struct link *l = &links[j];
             if (l->state == L_FREE || l->state == L_CLOSING)
                 continue;
-            if (l->have_fp ? !memcmp(l->fp, p->fingerprint, CK_FINGERPRINT)
-                           : l->dialled && (!strcmp(l->address, p->address) ||
-                                            !strcmp(l->address, heard[i].address)))
+            if ((l->have_fp && !memcmp(l->fp, p->fingerprint, CK_FINGERPRINT)) ||
+                (!l->have_fp && l->has_wanted && !memcmp(l->wanted, p->fingerprint, CK_FINGERPRINT)))
                 busy = 1;
         }
         if (busy)
@@ -660,8 +667,11 @@ static void dial_peers(uint32_t now)
         uint16_t port = use_beacon ? heard[i].port : p->port;
         dials[i].next = now + wait;
         dials[i].tries++;
-        if (address[0] && port)
-            dial(address, port);
+        struct link *made = address[0] && port ? dial(address, port) : NULL;
+        if (made) {
+            memcpy(made->wanted, p->fingerprint, CK_FINGERPRINT);
+            made->has_wanted = 1;
+        }
     }
 }
 

@@ -204,6 +204,14 @@ for lost in 3 4; do
 done
 check "and stay connected, without dropping and redialling" $(mark; sleep 20; since "$P" | grep -q '^links 0'; [ $? != 0 ]; echo $?)
 
+# A device that's gone, whose last address is now another's (an old pairing, or
+# the router giving it out again): trying for it must not touch the connection.
+mark
+echo stale >&3; echo stale >&4
+sleep 40
+check "an old pairing at the same address leaves the connection alone" \
+    $(for f in "$work"/*.log; do since "$f"; done | grep -Eq '^links 0|disconnected|replaced'; [ $? != 0 ]; echo $?)
+
 mark
 echo forget >&3
 wait_for "$P" "^links 0" 20

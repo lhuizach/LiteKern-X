@@ -188,3 +188,9 @@ The owner paired with the practice phone in the VM, restarted, and the connectio
 **Installed in the VM** (1 Dec): both services ran the new build, the disk was kept, and the desktop logged `on, 1 paired` (the old practice phone, which is gone: forget it). A practice phone now runs there as `lkx-practice-phone` and `lkx-practice-net` (port 47952), starting with the VM and keeping what's paired. It says yes to any pairing, which is only safe because nothing outside the VM can reach it. To remove it: `systemctl disable --now lkx-practice-phone lkx-practice-net`, then delete the two units, `/usr/local/lib/lkx-practice` and `/var/lib/lkx-practice`.
 
 **Not yet:** pairing with it, or a real restart of the VM after that.
+
+## Across a restart of the VM (1 Dec 2026)
+
+The owner paired with the lasting practice phone and restarted the VM: the green card came back. In the log, the two connected within about 3 s of starting, before anyone logged in.
+
+**A fault the same log showed:** the working connection was replaced every 12 s. The old practice phone was still paired, saved at the same address and port. Dialling for it reached the new one, which is also paired, and that was taken as a newer connection from it. A router handing one device's old address to another would do the same. **Fixed:** a connection made for a paired device is dropped before anything is said unless that device answers. A new check in `test-connekt.sh` failed before the fix; with it, all 38 pass, in two runs in WSL. Not run in the VM, and **not installed there yet**. Forgetting the old entry also stops it there.
