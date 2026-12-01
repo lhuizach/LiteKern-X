@@ -17,7 +17,10 @@
  *   PAIR_NONCE    32 bytes   the answer
  *   PAIR_REVEAL   32 bytes   what was committed to
  *   PAIR_CONFIRM             its user says the codes match
- *   STATUS        i8 battery (0-100, -1 none), u8 charging, u8 locked
+ *   STATUS        i8 battery (0-100, -1 none), u8 charging, u8 locked. Only
+ *                 ever sent to a device counted as paired, so the first also
+ *                 says "I know you": a connection counts once each side has
+ *                 had one. One that doesn't know the sender says BYE.
  *   PING, PONG
  *   BYE           u8 why (CK_BYE_*), then the connection closes
  *

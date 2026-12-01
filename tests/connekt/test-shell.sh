@@ -100,11 +100,24 @@ check "quitting at the code saves no device" '!user: connekt: screen result'
 shell $T/disk.img "$OPEN ret sleep:3 $ADDRESS ret sleep:3 y sleep:3 shot:$T/result.png ret sleep:2 shot:$T/paired.png"
 check "Y pairs, and the phone is connected" \
     '^connekt: ready, on, 0 paired$' '^connekt: the user said the codes match$' '^connekt: paired with Test phone$' \
-    '^user: connekt: paired$' '^connekt: Test phone connected$' '^user: connekt: screen home, 1 paired'
+    '^user: connekt: paired$' '^connekt: Test phone connected$' '^user: connekt: screen home, 1 paired' \
+    '^user: connekt: cards: Test phone$'
 
 shell $T/disk.img "sleep:8"
 check "after a restart it reconnects by itself, with the app closed" \
     '^connekt: ready, on, 1 paired$' '^connekt: Test phone connected$' '!^connekt: pairing open'
+
+# With the mouse: the connected phone's card (it's at the top), then Forget,
+# then Cancel. And on the pairing screen, the found phone's row, then Connect.
+# Pointer paths: absolute places turned into moves, from where OPEN leaves it
+# (680,265). The window is 640x420.
+at() { MX=680 MY=265 M=""; }
+go() { M+=" move:$(( $1 - MX )),$(( $2 - MY )) sleep:0.2"; MX=$1 MY=$2; }
+tap() { M+=" press:1 release sleep:0.7"; }
+at; go 512 225; tap; M+=" shot:$T/card-chosen.png"; go 405 486; tap; M+=" shot:$T/card-forget.png esc sleep:0.8"
+shell $T/disk.img "$OPEN sleep:2 shot:$T/card.png $M"
+check "a click chooses the connected phone's card, and Forget asks about it" \
+    '^user: connekt: cards: Test phone$' '^user: connekt: forget Test phone\?$' '!^connekt: forgot'
 
 # Pairing must not stay open behind a locked screen, or without its screen.
 shell $T/disk.img "$OPEN ret sleep:2 meta_l-l sleep:2"
@@ -117,6 +130,32 @@ check "Escape closes pairing" '^connekt: pairing open$' '^connekt: pairing close
 shell $T/disk.img "sleep:1.5 move:60,260 press:1 release sleep:0.8 move:220,-295 sleep:0.2 press:1 release sleep:2"
 check "another app is refused every call, and changes nothing" \
     '^user: intruder: 4 of 4 refused$' '^connekt: refused Intruder$' '!^connekt: pairing open' '!^connekt: turned'
+
+# Two paired, one of them connected: only that one gets a card. The other is
+# saved first, so what's on the screen isn't in the order it's kept in. Forget
+# must act on what was chosen: the other's row, in the list under the card.
+cp $T/disk.img $T/two.img
+mcopy -o -i $T/two.img@@4194304 ::/LiteKern/connekt.txt $T/connekt.txt || exit 1
+{
+    echo "enabled yes"
+    echo "peer $(printf '%064d' 7) phone 47999 127.0.0.9 Old phone"
+    grep '^peer ' $T/connekt.txt
+} > $T/connekt.two
+mcopy -o -i $T/two.img@@4194304 $T/connekt.two ::/LiteKern/connekt.txt || exit 1
+at; go 512 330; tap; M+=" shot:$T/two-chosen.png"; go 405 486; tap; M+=" ret sleep:1.5 shot:$T/two-after.png"
+shell $T/two.img "$OPEN sleep:2.5 shot:$T/two.png $M"
+check "with two paired, the connected one has the card, and Forget acts on the row chosen" \
+    '^connekt: ready, on, 2 paired$' '^user: connekt: cards: Test phone$' '!cards: .*Old phone' \
+    '^user: connekt: forget Old phone\?$' '^connekt: forgot Old phone$' '!^connekt: forgot Test phone'
+
+# Choosing a found device with the mouse: Pair a Device, its row, Connect.
+# (Saying no, so that nothing changes.)
+at; go 289 486; tap; M+=" sleep:3.5 shot:$T/found.png"; go 400 285; tap; go 272 486; tap
+M+=" sleep:2.5 shot:$T/found-code.png n sleep:1"
+shell $T/disk.img "$OPEN sleep:1 $M"
+check "a found device can be chosen with the mouse and connected to" \
+    '^connekt: pairing code with Test phone$' '^connekt: the user said the codes don.t match$' \
+    '!^connekt: paired with'
 
 # Forget: pick the device (Down), Delete, then the dialog's main button.
 shell $T/disk.img "$OPEN down sleep:0.5 delete sleep:0.8 shot:$T/forget.png ret sleep:2"

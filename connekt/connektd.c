@@ -46,6 +46,7 @@
 #define PING_MS         5000
 #define CLOSE_MS        2000
 #define DIAL_MS         3000
+#define FALLBACK_MS     12000           /* the other side's wait before it dials too */
 #define BEACON_MS       2000
 #define FOUND_MS        7000
 #define JUST_PAIRED_MS  5000            /* until the shell's list has it */
@@ -54,7 +55,8 @@
 #define IN_ROOM         (4 + CK_FRAME_MAX)
 #define OUT_ROOM        (2 * (4 + CK_FRAME_MAX))
 
-enum link_state { L_FREE, L_CONNECTING, L_HANDSHAKE, L_HELLO, L_PAIRING, L_READY, L_CLOSING };
+/* L_WAITING: paired here, and not yet heard that it counts us as paired too. */
+enum link_state { L_FREE, L_CONNECTING, L_HANDSHAKE, L_HELLO, L_WAITING, L_PAIRING, L_READY, L_CLOSING };
 enum pair_step { P_NONE, P_WANT_COMMIT, P_WANT_NONCE, P_WANT_REVEAL, P_CODE };
 
 struct link {
@@ -330,7 +332,11 @@ static void hello(struct link *l, struct ck_in *in)
         memcpy(pairing.name, l->name, CK_NAME);
         send_frame(l, CK_PAIR_COMMIT, c, sizeof(c));
     } else if (peer_of(l->fp)) {
-        ready(l);
+        /* Our STATUS says we count it as paired; its own will say the same
+         * of us. Until then it isn't "connected": it may have forgotten us. */
+        l->state = L_WAITING;
+        l->deadline = now_ms() + OPEN_MS;
+        send_status(l);
     } else {
         /* A stranger (or a paired device that has forgotten us dialling to
          * pair): all it may do now is ask. */
@@ -408,10 +414,24 @@ static void pairing_frame(struct link *l, int type, struct ck_in *in)
         l->heard_yes = 1;
         if (l->said_yes)
             pair_finish(l);
+    } else if (type == CK_STATUS && l->step == P_WANT_COMMIT) {
+        /* It counts us as paired, and we don't. */
+        bye(l, CK_BYE_NOT_PAIRED, "Not paired");
     } else if (type == CK_STATUS || type == CK_PING || type == CK_PONG) {
         /* from one that thinks we're paired already: not counted */
     } else {
         bye(l, CK_BYE_PROTOCOL, "An unexpected message");
+    }
+}
+
+static void heard_status(struct link *l, struct ck_in *in)
+{
+    int battery = (int8_t)ck_get_u8(in);
+    unsigned charging = ck_get_u8(in), locked = ck_get_u8(in);
+    if (!in->bad) {
+        l->battery = (int8_t)(battery < 0 || battery > 100 ? -1 : battery);
+        l->charging = charging <= 2 ? (uint8_t)charging : 0;
+        l->locked = locked != 0;
     }
 }
 
@@ -432,15 +452,20 @@ static void frame(struct link *l, int type, const uint8_t *p, size_t n)
     case L_PAIRING:
         pairing_frame(l, type, &in);
         break;
+    case L_WAITING:
+        if (type == CK_STATUS) {
+            heard_status(l, &in);
+            ready(l);
+        } else if (type == CK_PAIR_COMMIT) {
+            /* paired here, but it's pairing again: as from a stranger */
+            l->state = L_PAIRING;
+            l->step = P_WANT_COMMIT;
+            asked_to_pair(l, &in);
+        }
+        break;
     case L_READY:
         if (type == CK_STATUS) {
-            int battery = (int8_t)ck_get_u8(&in);
-            unsigned charging = ck_get_u8(&in), locked = ck_get_u8(&in);
-            if (!in.bad) {
-                l->battery = (int8_t)(battery < 0 || battery > 100 ? -1 : battery);
-                l->charging = charging <= 2 ? (uint8_t)charging : 0;
-                l->locked = locked != 0;
-            }
+            heard_status(l, &in);
         } else if (type == CK_PING) {
             send_frame(l, CK_PONG, NULL, 0);
         } else if (type == CK_PAIR_COMMIT) {
@@ -595,19 +620,26 @@ static void accept_one(void)
 }
 
 /* Keep paired devices connected. The one with the smaller fingerprint dials,
- * so the two don't both. It tries where the device's beacon came from and
- * where it was last, by turns: a beacon can be forged (only the TLS
+ * so the two don't both. But it may be the only one that can't get through (a
+ * firewall, an address it never learnt), so the other dials too once they've
+ * been apart for FALLBACK_MS. Each tries where the device's beacon came from
+ * and where it was last, by turns: a beacon can be forged (only the TLS
  * connection proves anything). */
 static void dial_peers(uint32_t now)
 {
     for (int i = 0; i < host.npeers; i++) {
         const struct ckl_peer *p = &host.peers[i];
+        int first = memcmp(me.fingerprint, p->fingerprint, CK_FINGERPRINT) < 0;
+        uint32_t wait = first ? DIAL_MS : FALLBACK_MS;
         if (memcmp(dials[i].fp, p->fingerprint, CK_FINGERPRINT)) {
             memcpy(dials[i].fp, p->fingerprint, CK_FINGERPRINT);
-            dials[i].next = now;
+            dials[i].next = first ? now : now + FALLBACK_MS;
             dials[i].tries = 0;
         }
-        if (!passed(dials[i].next, now) || memcmp(me.fingerprint, p->fingerprint, CK_FINGERPRINT) >= 0)
+        /* While they're connected, the other side's wait starts afresh. */
+        if (!first && ready_link(p->fingerprint))
+            dials[i].next = now + FALLBACK_MS;
+        if (!passed(dials[i].next, now))
             continue;
         int busy = 0;
         for (int j = 0; j < LINKS; j++) {
@@ -626,7 +658,7 @@ static void dial_peers(uint32_t now)
         int use_beacon = fresh && (!p->address[0] || !(dials[i].tries & 1));
         const char *address = use_beacon ? heard[i].address : p->address;
         uint16_t port = use_beacon ? heard[i].port : p->port;
-        dials[i].next = now + DIAL_MS;
+        dials[i].next = now + wait;
         dials[i].tries++;
         if (address[0] && port)
             dial(address, port);
@@ -759,6 +791,7 @@ static void switch_off(void)
     listener = beacon_fd = -1;
     memset(found, 0, sizeof(found));
     memset(heard, 0, sizeof(heard));
+    memset(dials, 0, sizeof(dials));
 }
 
 /* --- the shell --------------------------------------------------------------------------------- */

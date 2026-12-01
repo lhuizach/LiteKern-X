@@ -167,3 +167,22 @@ The VM froze twice during testing (its kernel log: a CPU stuck for 902 s, then 2
 `install.sh` ran from a fresh `WAYLAND=1 KEYBOARD=qwerty` build in `/root/lkx-connekt`. After it, `litekernx` and `litekern-connekt` were both active and enabled, `lkx-connektd` ran as `lkxconnekt` and had connected to the shell, which logged "off, 0 paired". Nothing listened on port 47800, as expected while off. The screen showed the login screen. No unit had failed. Using the app there, and a restart of the VM, are not checked.
 
 To go back: stop `litekernx`, copy `/root/litekernx-lib.before-connekt` over `/usr/local/lib/litekernx` and `/root/litekernx.service.before-connekt` over the unit, `systemctl daemon-reload`, `systemctl disable --now litekern-connekt`, and start `litekernx`. The disk from before is `/var/lib/lkx-desktop/disk.img.before-connekt` (root only); putting it back would lose anything saved since.
+
+## After the first try (1 Dec 2026)
+
+The owner paired with the practice phone in the VM, restarted, and the connection didn't come back. They also asked for the connected phone to stand out, above the rest.
+
+**Why:** the VM's log shows the pairing was kept (`on, 1 paired` after the restart). The practice phone had been started as a temporary program: it didn't start again, and it kept nothing. A practice phone has to last restarts, as a real one does (`fakephone --practice --save FILE`, run as a service).
+
+**Two real faults found while checking, both fixed:**
+
+- Only the device with the smaller fingerprint dialled. If it was the one that couldn't get through, they stayed apart. Now the other dials too after 12 s apart.
+- A device that had been forgotten showed the other as connected for a few seconds on each try, as it checked only its own list. Now a connection counts once each side has sent a `STATUS`, which only goes to a paired device.
+
+**The main screen** now shows each connected device (up to two) in a green card at the top, with its battery. The other paired devices are listed under it. With nothing connected, a grey card says so. What's chosen for Forget is kept by device, not by its place, as places change.
+
+**A fault in the tests:** two checks in `test-connekt.sh` could never fail (a `$(...)` in a check's name replaced the result it was given). Fixed; with the second dial removed, the check for it now fails.
+
+**Tested:** `test-connekt.sh`, 37 checks, three runs in WSL and one in the Debian VM, all pass; among them a restart of the other device, and each side losing the other's address. `test-shell.sh`, 20 checks, all pass in the VM, now with the mouse too: choosing the card, a row under it, and a found device. `test-linux.sh`: 24 pass, and the known failure.
+
+**Not yet:** installed in the VM, or tried across a real restart of it.

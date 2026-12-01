@@ -2,6 +2,10 @@
  * pair a device by comparing a code, and see what's connected. The shell
  * does the work and decides (SYS_CONNEKT); this only shows and asks.
  *
+ * On the main screen, whatever is connected has a card of its own at the top;
+ * the other paired devices are in a list under it. A click (or Up and Down)
+ * chooses a card or a row, for Forget.
+ *
  * Keys: Enter is the screen's main button, Escape goes back. On the code, Y
  * and N answer: Enter doesn't, so that it can't be said by accident. What
  * it shows is logged ("user: connekt: ...") for the tests, never the code's
@@ -16,6 +20,11 @@
 #include "sdk/kern86.h"
 
 #define REFRESH_MS  500
+#define CARDS       2           /* more than this connected at once: the rest join the list */
+#define CARD_H      68
+#define CARD_GAP    8
+#define CARDS_Y     40
+#define GREEN       0x2ec27eu   /* Adwaita's, for "connected" */
 
 enum screen { S_UNAVAILABLE, S_OFF, S_HOME, S_PAIR, S_CODE, S_WAIT, S_RESULT };
 
@@ -34,6 +43,15 @@ static int asking_forget;
 static uint8_t forget_id[K86_CONNEKT_ID];
 static char dialog_body[160], note[96];
 static char details[K86_CONNEKT_DEVICES][80];
+/* The main screen: the paired devices in the order shown (indexes into
+ * now.devices), the first `ncards` of them as cards. What's chosen is kept
+ * by the device, not its place: places change as devices come and go. */
+static int order[K86_CONNEKT_DEVICES], ncards;
+static struct gfx_rect cards[CARDS], empty_card;
+static int label_y;
+static uint8_t chosen_id[K86_CONNEKT_ID];
+static int has_chosen;
+static char logged_cards[CARDS * 36];
 
 static void copy(char *dst, const char *src, int size)
 {
@@ -65,29 +83,66 @@ static void append_number(char *dst, int v, int size)
 
 /* --- the devices ------------------------------------------------------------------------------- */
 
+/* "Phone, battery 76%, charging, locked" */
+static void about(char *s, int size, const struct k86_connekt_device *d)
+{
+    copy(s, d->phone ? "Phone" : "Computer", size);
+    if (d->battery >= 0) {
+        append(s, ", battery ", size);
+        append_number(s, d->battery, size);
+        append(s, "%", size);
+        if (d->charging == K86_BATTERY_CHARGING)
+            append(s, ", charging", size);
+    }
+    if (d->locked)
+        append(s, ", locked", size);
+}
+
+/* A list's row i: on the main screen, the devices under the cards. */
 static void device_row(void *ctx, int i, struct wg_row *out)
 {
     (void)ctx;
-    const struct k86_connekt_device *d = screen == S_PAIR ? &now.found[i] : &now.devices[i];
+    const struct k86_connekt_device *d = screen == S_PAIR ? &now.found[i] : &now.devices[order[ncards + i]];
     char *s = details[i];
     if (screen == S_PAIR) {
         copy(s, d->phone ? "Phone, " : "Computer, ", 80);
         append(s, d->address, 80);
-    } else if (!d->connected) {
-        copy(s, "Not connected", 80);
     } else {
-        copy(s, "Connected", 80);
-        if (d->battery >= 0) {
-            append(s, ", battery ", 80);
-            append_number(s, d->battery, 80);
-            append(s, "%", 80);
-            if (d->charging == K86_BATTERY_CHARGING)
-                append(s, ", charging", 80);
-        }
-        if (d->locked)
-            append(s, ", locked", 80);
+        copy(s, d->connected ? "Connected" : "Not connected", 80);
     }
     *out = (struct wg_row){ d->name, s, WG_ICON_NONE };
+}
+
+/* Connected ones first (phones before computers), then the rest. */
+static void sort_devices(void)
+{
+    int n = 0;
+    for (int pass = 0; pass < 3; pass++)
+        for (int i = 0; i < now.ndevices; i++) {
+            const struct k86_connekt_device *d = &now.devices[i];
+            int group = !d->connected ? 2 : d->phone ? 0 : 1;
+            if (group == pass)
+                order[n++] = i;
+        }
+    ncards = 0;
+    while (ncards < CARDS && ncards < now.ndevices && now.devices[order[ncards]].connected)
+        ncards++;
+}
+
+/* The chosen device's place in `order`, or -1. */
+static int chosen_place(void)
+{
+    for (int i = 0; has_chosen && i < now.ndevices; i++)
+        if (!memcmp(now.devices[order[i]].id, chosen_id, sizeof(chosen_id)))
+            return i;
+    return -1;
+}
+
+static void choose(int place)
+{
+    has_chosen = place >= 0 && place < now.ndevices;
+    if (has_chosen)
+        memcpy(chosen_id, now.devices[order[place]].id, sizeof(chosen_id));
 }
 
 /* --- what to show ------------------------------------------------------------------------------ */
@@ -125,7 +180,18 @@ static void layout(void)
         bx += buttons[i].r.w + 10;
     }
     int top = 112;
-    if (screen == S_PAIR) {
+    if (screen == S_HOME) {
+        int y = CARDS_Y;
+        for (int i = 0; i < ncards; i++, y += CARD_H + CARD_GAP)
+            cards[i] = (struct gfx_rect){ x, y, w, CARD_H };
+        empty_card = (struct gfx_rect){ x, y, w, CARD_H };
+        if (!ncards)
+            y += CARD_H + CARD_GAP;
+        label_y = y + 6;
+        top = label_y + 22;
+        int bottom = bar_y - (now.may_change ? 12 : 30);
+        list.r = (struct gfx_rect){ x, top, w, bottom - top };
+    } else if (screen == S_PAIR) {
         address.r = (struct gfx_rect){ x, bar_y - 34 - 16, 260, 34 };
         list.r = (struct gfx_rect){ x, top, w, address.r.y - 40 - top };
     } else {
@@ -176,10 +242,17 @@ static void arrange(void)
             break;
         }
     }
-    wg_list_set_count(&list, screen == S_HOME ? now.ndevices : screen == S_PAIR ? now.nfound : 0);
+    sort_devices();
+    if (screen != S_HOME)
+        has_chosen = 0;
+    int place = screen == S_HOME ? chosen_place() : -1;
+    if (screen == S_HOME && place < 0)
+        has_chosen = 0;
+    wg_list_set_count(&list, screen == S_HOME ? now.ndevices - ncards : screen == S_PAIR ? now.nfound : 0);
     if (screen == S_HOME) {
+        wg_list_select(&list, place >= ncards ? place - ncards : -1);
         wg_button_set_disabled(&buttons[0], !now.may_change);
-        wg_button_set_disabled(&buttons[1], !now.may_change || list.selected < 0);
+        wg_button_set_disabled(&buttons[1], !now.may_change || place < 0);
         wg_button_set_disabled(&buttons[2], !now.may_change);
     } else if (screen == S_OFF) {
         wg_button_set_disabled(&buttons[0], !now.may_change);
@@ -193,6 +266,17 @@ static void arrange(void)
         logged = screen;
         logged_paired = now.ndevices;
     }
+    /* Which devices have cards, when that changes. */
+    char names[sizeof(logged_cards)] = "";
+    for (int i = 0; screen == S_HOME && i < ncards; i++) {
+        if (i)
+            append(names, ", ", sizeof(names));
+        append(names, now.devices[order[i]].name, sizeof(names));
+    }
+    if (screen == S_HOME && strcmp(names, logged_cards)) {
+        k86_logf("connekt: cards: %s", names[0] ? names : "none");
+        copy(logged_cards, names, sizeof(logged_cards));
+    }
 }
 
 static void line(int y, const char *text, enum text_style style, uint32_t colour)
@@ -200,13 +284,69 @@ static void line(int y, const char *text, enum text_style style, uint32_t colour
     text_draw_fit(&canvas, list.r.x, y, text, list.r.w, style, colour);
 }
 
+static void card_frame(struct gfx_rect r, uint32_t edge, int thick, uint32_t fill)
+{
+    gfx_fill_round_rect(&canvas, r.x, r.y, r.w, r.h, 12, edge);
+    gfx_fill_round_rect(&canvas, r.x + thick, r.y + thick, r.w - 2 * thick, r.h - 2 * thick, 12 - thick, fill);
+}
+
+/* A connected device: green, on its own above everything else. */
+static void draw_card(int i)
+{
+    const struct theme *t = theme_get();
+    const struct k86_connekt_device *d = &now.devices[order[i]];
+    struct gfx_rect r = cards[i];
+    int selected = chosen_place() == i;
+    card_frame(r, selected ? t->accent_bg : GREEN, selected ? 3 : 2, gfx_mix(GREEN, t->view_bg, 38));
+    gfx_fill_circle(&canvas, r.x + 28, r.y + r.h / 2, 9, GREEN);
+    int badge = text_width("Connected", TEXT_BOLD), tx = r.x + 52, room = r.w - 52 - badge - 36;
+    text_draw_fit(&canvas, tx, r.y + 11, d->name, room, TEXT_HEADING, t->fg);
+    char s[80];
+    about(s, sizeof(s), d);
+    text_draw_fit(&canvas, tx, r.y + 40, s, room, TEXT_BODY, t->fg);
+    text_draw(&canvas, r.x + r.w - badge - 20, r.y + (r.h - text_height(TEXT_BOLD)) / 2, "Connected",
+              TEXT_BOLD, t->light ? 0x1b7f4cu : GREEN);
+}
+
+static void draw_home(void)
+{
+    const struct theme *t = theme_get();
+    char text[160];
+    copy(text, "This computer: ", sizeof(text));
+    append(text, now.name, sizeof(text));
+    if (now.own_address[0]) {
+        append(text, ", ", sizeof(text));
+        append(text, now.own_address, sizeof(text));
+    }
+    line(14, text, TEXT_SMALL, t->fg_dim);
+    for (int i = 0; i < ncards; i++)
+        draw_card(i);
+    if (!ncards) {
+        struct gfx_rect r = empty_card;
+        card_frame(r, t->border, 2, t->window_bg);
+        gfx_fill_circle(&canvas, r.x + 28, r.y + r.h / 2, 9, t->fg_dim);
+        text_draw_fit(&canvas, r.x + 52, r.y + 11, "Nothing connected", r.w - 70, TEXT_HEADING, t->fg_dim);
+        text_draw_fit(&canvas, r.x + 52, r.y + 40,
+                      now.ndevices ? "A paired device connects when it's on and on this network."
+                                   : "Pair a device to get started.", r.w - 70, TEXT_BODY, t->fg_dim);
+    }
+    if (list.count) {
+        line(label_y, "Other paired devices", TEXT_SMALL, t->fg_dim);
+        wg_list_draw(&canvas, &list);
+    }
+    if (!now.listening)
+        line(buttons[0].r.y - 24, "Others can't reach this computer: is another program using its port?",
+             TEXT_SMALL, t->destructive);
+}
+
 static void draw(void)
 {
     const struct theme *t = theme_get();
     char text[160];
     gfx_fill_rect(&canvas, 0, 0, canvas.w, canvas.h, t->window_bg);
-    line(20, screen == S_PAIR ? "Pair a Device" : screen == S_CODE || screen == S_WAIT ? "Compare the Codes"
-             : "LiteConnekt", TEXT_HEADING, t->fg);
+    if (screen != S_HOME)               /* there the cards come first */
+        line(20, screen == S_PAIR ? "Pair a Device" : screen == S_CODE || screen == S_WAIT ? "Compare the Codes"
+                 : "LiteConnekt", TEXT_HEADING, t->fg);
     int y = 56;
     switch (screen) {
     case S_UNAVAILABLE:
@@ -217,18 +357,7 @@ static void draw(void)
         line(y + 24, "It's off: nothing can reach this computer through it.", TEXT_BODY, t->fg_dim);
         break;
     case S_HOME:
-        copy(text, "This computer: ", sizeof(text));
-        append(text, now.name, sizeof(text));
-        if (now.own_address[0]) {
-            append(text, ", ", sizeof(text));
-            append(text, now.own_address, sizeof(text));
-        }
-        line(y, text, TEXT_BODY, t->fg_dim);
-        if (!now.listening)
-            line(y + 24, "Others can't reach it: is another program using its port?", TEXT_BODY, t->destructive);
-        wg_list_draw(&canvas, &list);
-        if (!now.ndevices)
-            text_draw(&canvas, list.r.x + 16, list.r.y + 14, "No paired devices.", TEXT_BODY, t->fg_dim);
+        draw_home();
         break;
     case S_PAIR:
         line(y, "Open Pair a Device on the other one too.", TEXT_BODY, t->fg);
@@ -351,12 +480,14 @@ static void answer(int yes)
 
 static void ask_forget(void)
 {
-    if (list.selected < 0 || list.selected >= now.ndevices)
+    int place = chosen_place();
+    if (place < 0)
         return;
-    memcpy(forget_id, now.devices[list.selected].id, sizeof(forget_id));
+    memcpy(forget_id, now.devices[order[place]].id, sizeof(forget_id));
     copy(dialog_body, "Forget ", sizeof(dialog_body));
-    append(dialog_body, now.devices[list.selected].name, sizeof(dialog_body));
+    append(dialog_body, now.devices[order[place]].name, sizeof(dialog_body));
     append(dialog_body, "? To link it again you'll compare a new code.", sizeof(dialog_body));
+    k86_logf("connekt: forget %s?", now.devices[order[place]].name);
     wg_dialog_init(&dialog, "Forget This Device", dialog_body, "Forget", WG_BUTTON_DESTRUCTIVE, 0);
     asking_forget = 1;
     layout();
@@ -377,7 +508,7 @@ static void forget_result(int chosen)
         memcpy(with.id, forget_id, sizeof(with.id));
         call(K86_CONNEKT_FORGET, &with);
     }
-    list.selected = -1;
+    has_chosen = 0;
     refresh(1);
 }
 
@@ -462,8 +593,11 @@ static void key(const struct key_event *k)
         press(0);
     } else if (screen == S_HOME && k->key == KEY_DELETE) {
         press(1);
-    } else if (screen == S_HOME && wg_list_key(&list, k) != WG_LIST_NONE) {
-        arrange();
+    } else if (screen == S_HOME && (k->key == KEY_UP || k->key == KEY_DOWN) && now.ndevices) {
+        int place = chosen_place();
+        place = place < 0 ? 0 : place + (k->key == KEY_DOWN ? 1 : -1);
+        choose(place < 0 ? 0 : place >= now.ndevices ? now.ndevices - 1 : place);
+        arrange();                      /* selects the list's row, if it's one of those */
         draw();
     }
 }
@@ -476,10 +610,23 @@ static void pointer(const struct k86_event *ev)
         return;
     }
     int dirty = 0;
-    if (screen == S_HOME || screen == S_PAIR) {
+    if (screen == S_HOME && p.down)
+        for (int i = 0; i < ncards; i++)
+            if (p.x >= cards[i].x && p.x < cards[i].x + cards[i].w && p.y >= cards[i].y &&
+                p.y < cards[i].y + cards[i].h) {
+                choose(i);
+                arrange();
+                draw();
+                return;
+            }
+    if ((screen == S_HOME && list.count) || screen == S_PAIR) {
         enum wg_list_result r = wg_list_pointer(&list, &p);
-        if (r != WG_LIST_NONE)
+        if (r != WG_LIST_NONE) {
+            if (screen == S_HOME && list.selected >= 0)
+                choose(ncards + list.selected);
             arrange();
+            draw();
+        }
         if (r == WG_LIST_ACTIVATE && screen == S_PAIR) {
             connect_to();
             return;

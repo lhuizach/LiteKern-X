@@ -47,7 +47,7 @@ device() {
     mkdir -p "$work/$name"
     [ -p "$work/$name/in" ] || mkfifo "$work/$name/in"
     eval "exec $fd<>\"$work/$name/in\""
-    "$work/fakephone" "$work/$name/sock" "$@" < "$work/$name/in" >> "$work/$name-shell.log" 2>&1 &
+    "$work/fakephone" "$work/$name/sock" --save "$work/$name/saved" "$@" < "$work/$name/in" >> "$work/$name-shell.log" 2>&1 &
     pids+=($!)
     eval "shell_$name=$!"
     daemon "$name" "$port" "$bin" "$bout"
@@ -175,11 +175,43 @@ echo on >&4
 wait_for "$P" "^link name=Test phone" 20
 check "turned on again, they reconnect" $?
 
+# The phone restarted: both its programs, keeping only what a device keeps.
+mark
+kill "$shell_phone" "$daemon_phone"; wait "$shell_phone" "$daemon_phone" 2>/dev/null
+wait_for "$P" "^links 0" 20
+mark
+device phone 4 $phone 47922 47921 --name "Test phone" --battery 76
+wait_for "$P" "^link name=Test phone" 25 && wait_for "$Q" "^link name=Test PC" 25
+check "after the phone restarts, they connect again by themselves" $?
+check "without pairing again" $(since "$P" | grep -Eq '^(pair|saved)'; [ $? != 0 ]; echo $?)
+
+# One side can't find the other: whichever it is, the other gets through. One
+# of these two is the side that dials first. No beacons, which would tell it
+# where to look.
+for lost in 3 4; do
+    mark
+    kill "$daemon_pc" "$daemon_phone"; wait "$daemon_pc" "$daemon_phone" 2>/dev/null
+    sleep 1
+    echo badport >&$lost; sleep 0.3
+    mark
+    daemon pc $pc 47923 47925         # beacons sent where nobody listens
+    daemon phone $phone 47924 47926
+    wait_for "$P" "^link name=Test phone" 30 && wait_for "$Q" "^link name=Test PC" 30
+    result=$?       # first: the $(...) in the name below would replace it
+    who=$([ $lost = 3 ] && echo PC || echo phone)
+    check "they reconnect when the $who has lost the other's address" $result
+    echo fixport >&$lost; sleep 0.3
+done
+check "and stay connected, without dropping and redialling" $(mark; sleep 20; since "$P" | grep -q '^links 0'; [ $? != 0 ]; echo $?)
+
 mark
 echo forget >&3
 wait_for "$P" "^links 0" 20
 check "forgotten on one side, the connection ends" $?
-check "and doesn't come back" $(sleep 8; since "$Q" | grep -q '^link name=Test PC'; [ $? != 0 ]; echo $?)
+# Longer than either side's wait before dialling: the forgotten one still tries,
+# and must never show as connected, not even for a moment.
+check "and neither shows the other as connected again" \
+    $(sleep 30; { since "$Q"; since "$P"; } | grep -q '^link name='; [ $? != 0 ]; echo $?)
 
 mark
 kill "$shell_phone"; wait "$shell_phone" 2>/dev/null

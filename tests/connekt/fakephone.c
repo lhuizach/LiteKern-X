@@ -4,12 +4,18 @@
  * "yes" was said here to its code.
  *
  *   fakephone SOCKET [--computer] [--name NAME] [--battery N] [--auto-yes]
+ *             [--save FILE] [--practice]
+ *
+ * --save: what's paired, and whether it's on, last across restarts, as a real
+ * device's would. --practice: on with pairing open from the start, saying yes
+ * by itself, and no commands: for trying the app against, never for real use.
  *
  * One command a line on stdin:
  *   on, off, pair, close      turn it on and off; open and close pairing
  *   dial ADDRESS PORT         pair with the device there
  *   yes, no                   the codes match, or don't
  *   battery N, lock, unlock, forget
+ *   badport, fixport          lose where the paired devices are, and find it
  *   quit
  * What changes is printed, one line each. */
 #define _GNU_SOURCE
@@ -26,6 +32,8 @@
 static struct ckl_host host = { .version = CKL_VERSION, .kind = CK_KIND_PHONE, .battery = 76 };
 static struct ckl_view view;
 static int client = -1, auto_yes;
+static const char *save_file;
+static uint16_t lost_ports[CKL_PEERS];
 static uint32_t said_yes_serial;
 static uint8_t said_yes_to[CK_FINGERPRINT];
 
@@ -33,6 +41,36 @@ static void post(struct ckl_msg *m)
 {
     if (client >= 0 && send(client, m, ckl_size(m->type), MSG_NOSIGNAL) != (ssize_t)ckl_size(m->type))
         perror("send");
+}
+
+/* What a real device keeps: who is paired, and whether it's on. */
+static void save(void)
+{
+    if (!save_file)
+        return;
+    FILE *f = fopen(save_file, "w");
+    if (!f || fwrite(&host.enabled, 1, 1, f) != 1 || fwrite(&host.npeers, 1, 1, f) != 1 ||
+        fwrite(host.peers, sizeof(host.peers), 1, f) != 1)
+        perror(save_file);
+    if (f)
+        fclose(f);
+}
+
+static void load(void)
+{
+    FILE *f = save_file ? fopen(save_file, "r") : NULL;
+    uint8_t enabled, npeers;
+    static struct ckl_peer peers[CKL_PEERS];
+    if (!f)
+        return;
+    if (fread(&enabled, 1, 1, f) == 1 && fread(&npeers, 1, 1, f) == 1 && npeers <= CKL_PEERS &&
+        fread(peers, sizeof(peers), 1, f) == 1) {
+        host.enabled = enabled != 0;
+        host.npeers = npeers;
+        memcpy(host.peers, peers, sizeof(peers));
+        printf("loaded %u paired\n", npeers);
+    }
+    fclose(f);
 }
 
 static void post_host(void)
@@ -113,6 +151,7 @@ static void read_view(void)
             if (at == host.npeers)
                 host.npeers++;
             printf("saved %s\n", p->name);
+            save();
             post_host();
         }
     }
@@ -136,6 +175,12 @@ static int command(char *line)
         host.battery = (int8_t)value;
     else if (!strcmp(line, "forget"))
         host.npeers = 0;
+    else if (!strcmp(line, "badport"))
+        for (int i = 0; i < host.npeers; i++)
+            lost_ports[i] = host.peers[i].port, host.peers[i].port = 1;
+    else if (!strcmp(line, "fixport"))
+        for (int i = 0; i < host.npeers; i++)
+            host.peers[i].port = lost_ports[i];
     else if (!strcmp(line, "yes") || !strcmp(line, "no")) {
         answer(line[0] == 'y');
         return 1;
@@ -153,6 +198,7 @@ static int command(char *line)
         printf("unknown command: %s\n", line);
         return 1;
     }
+    save();
     post_host();
     return 1;
 }
@@ -160,21 +206,30 @@ static int command(char *line)
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: fakephone SOCKET [--computer] [--name NAME] [--battery N] [--auto-yes]\n");
+        fprintf(stderr, "usage: fakephone SOCKET [--computer] [--name NAME] [--battery N] [--auto-yes]\n"
+                        "                 [--save FILE] [--practice]\n");
         return 2;
     }
     strcpy(host.name, "Fake phone");
+    int practice = 0;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--computer"))
             host.kind = CK_KIND_COMPUTER;
         else if (!strcmp(argv[i], "--auto-yes"))
             auto_yes = 1;
+        else if (!strcmp(argv[i], "--practice"))
+            practice = auto_yes = 1;
+        else if (!strcmp(argv[i], "--save") && i + 1 < argc)
+            save_file = argv[++i];
         else if (!strcmp(argv[i], "--name") && i + 1 < argc)
             ck_clean_name(host.name, argv[i + 1], strlen(argv[i + 1])), i++;
         else if (!strcmp(argv[i], "--battery") && i + 1 < argc)
             host.battery = (int8_t)atoi(argv[++i]);
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
+    load();
+    if (practice)
+        host.enabled = host.pairing = 1;
 
     struct sockaddr_un a = { .sun_family = AF_UNIX };
     snprintf(a.sun_path, sizeof(a.sun_path), "%s", argv[1]);
@@ -189,6 +244,8 @@ int main(int argc, char **argv)
     size_t have = 0;
     for (;;) {
         struct pollfd fds[2] = { { 0, POLLIN, 0 }, { client >= 0 ? client : listener, POLLIN, 0 } };
+        if (practice)
+            fds[0].fd = -1;                 /* no commands */
         if (poll(fds, 2, -1) < 0 && errno != EINTR)
             return 1;
         if (fds[1].revents) {
