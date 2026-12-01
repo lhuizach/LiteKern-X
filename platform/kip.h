@@ -78,6 +78,7 @@ static const struct kip_call kip_calls[] = {
     [SYS_DEBUG_WRITE]     = { { { KIP_IN, 2, 0, 1 }, V } },
     [SYS_DEB]             = { { INOUT(sizeof(struct k86_deb)) } },
     [SYS_BUSY]            = { { S } },
+    [SYS_CONNEKT]         = { { INOUT(sizeof(struct k86_connekt)) } },
     [SYS_WINDOW_OPEN]     = { { OUT(sizeof(struct k86_window)) } },
     [SYS_WINDOW_PRESENT]  = { { V, V, V, V } },
     [SYS_WINDOW_HEADER]   = { { IN(sizeof(struct k86_header)) } },

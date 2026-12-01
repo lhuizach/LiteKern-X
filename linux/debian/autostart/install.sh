@@ -54,6 +54,8 @@ rm -rf "$lib.new"
 install -d -m 755 "$lib.new"
 cp "$build/lkx-shell" "$build/lkx-root" "$build/lkx-xwayland" "$lib.new/"
 cp -R "$build/apps" "$lib.new/"
+# LiteConnekt's network program, if this build has LiteConnekt.
+[ ! -x "$build/lkx-connektd" ] || cp "$build/lkx-connektd" "$lib.new/"
 find "$lib.new" -name '*.[od]' -type f -delete
 tr -d '\r' < "$here/failed.sh" > "$lib.new/failed.sh"
 chown -R 0:0 "$lib.new"
@@ -81,8 +83,22 @@ for unit in litekernx.service litekernx-failed.service; do
     sed -e "s|@APPS@|$lib|g" -e "s|@KEYBOARD@|$keyboard|g" -e "s|@ONFAILURE@|$onfailure|g" "$here/$unit" |
         tr -d '\r' > "/etc/systemd/system/$unit"
 done
+# LiteConnekt: its own account, and a service for its network program. The
+# desktop's socket for it is made by litekernx.service.
+connekt=litekern-connekt.service
+if [ -x "$lib/lkx-connektd" ]; then
+    id lkxconnekt >/dev/null 2>&1 ||
+        useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin lkxconnekt
+    sed -e "s|@APPS@|$lib|g" "$here/$connekt" | tr -d '\r' > "/etc/systemd/system/$connekt"
+else
+    systemctl disable "$connekt" 2>/dev/null || true
+    rm -f "/etc/systemd/system/$connekt"
+fi
 systemctl daemon-reload
 systemctl enable litekernx.service
+if [ -x "$lib/lkx-connektd" ]; then
+    systemctl enable "$connekt"
+fi
 systemctl disable getty@tty1.service     # (FALLBACK=login: still started if LiteKern X fails)
 
 # No boot menu and few messages. Hold Shift, or tap Esc, to get the menu.

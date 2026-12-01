@@ -18,10 +18,10 @@
 #ifndef CONNEKT_TLS_H
 #define CONNEKT_TLS_H
 
+#include "connekt/proto.h"
+
 #include <openssl/ssl.h>
 #include <stdint.h>
-
-#define CK_FINGERPRINT 32
 
 struct ck_identity {
     EVP_PKEY *key;

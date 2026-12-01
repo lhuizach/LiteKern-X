@@ -21,6 +21,9 @@
 #include "kernel/user.h"
 #include "kernel/wallpaper.h"
 #include "kernel/wm.h"
+#ifdef LKX_CONNEKT
+#include "platform/connekthost.h"
+#endif
 #ifdef LKX_WAYLAND
 #include "platform/debinstall.h"
 #include "platform/linuxfiles.h"
@@ -662,6 +665,14 @@ int sys_app(uint32_t nr, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uin
         if (user_check(a1, sizeof(struct k86_deb), 1))
             return -EFAULT;
         return debinstall_call((struct k86_deb *)a1);
+#endif
+#ifdef LKX_CONNEKT
+    case SYS_CONNEKT: {
+        struct wm_window *w = lkx_window();
+        if (!w || user_check(a1, sizeof(struct k86_connekt), 1))
+            return -EFAULT;
+        return connekthost_call((struct k86_connekt *)a1, wm_owner(w));
+    }
 #endif
     default:                 return -ENOSYS;
     }

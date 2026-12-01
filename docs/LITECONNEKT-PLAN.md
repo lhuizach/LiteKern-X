@@ -113,3 +113,51 @@ sh tests/connekt/test-tls.sh
 - `libssl-dev` was added to the VM (2.5 MB, from Debian's security updates). Building LiteConnekt on X will need it, and the USB image will need `libssl3` (to check in stage 1).
 
 Still to do, with LiteKern Go: whether the Eee PC and the A5 reach each other on the home Wi-Fi, including with the phone's screen off.
+
+## Stage 1 results (1 Dec 2026): X part built and tested
+
+Two devices pair by comparing a 6-digit code, connect again by themselves, and show "Connected" with the other's battery. On X: `connekt/` (`lkx-connektd`), `platform/connekthost.c` and the LiteConnekt app. No files move yet.
+
+### Building and testing
+
+`CONNEKT=1` builds LiteConnekt. It's on with `WAYLAND=1` (the Debian build). The bare kernel is the same size as before (865 sectors), and builds without `CONNEKT=1` don't include it.
+
+```sh
+bash tests/connekt/test-connekt.sh
+```
+
+```sh
+bash tests/connekt/test-shell.sh
+```
+
+### Differences from the plan above
+
+- The app is in `connekt/app/connekt/`, not `apps/connekt/`. The shell lists it by the `kerns.json` beside the program, so other builds don't have it.
+- There is no `K86_EVENT_CONNEKT`: the app asks twice a second.
+- `SYS_CONNEKT` answers only the LiteConnekt app. Another app could otherwise pair a device by itself.
+- Turning it on, pairing and forgetting need an admin. Pairing closes when the screen locks, or when the app stops asking.
+- `fakephone` stands in for the phone's shell and talks to a real `lkx-connektd`. `fakedaemon` is a taken-over `lkx-connektd`, and `attacker` a hostile device.
+- The per-feature permission switches are the phone's, and don't exist yet. No feature needs one yet.
+
+### Tested
+
+- `test-connekt.sh`, 32 checks, all pass in WSL and in the Debian VM. Among them: pairing refused while closed; a wrong or missing reveal; an oversized frame; with someone in the middle, the two codes differ; one yes isn't enough; reconnecting after a restart; forgetting; no listening when off or without the shell. In a copy with the pairing-closed check and the commitment check removed, the checks for them failed.
+- `test-shell.sh`, 17 checks, all pass in the 32-bit Debian VM: the hidden desktop pairing with `fakephone` by scripted keys, and the points above. In WSL the first 13 passed; the 4 added afterwards weren't run there.
+- The service, in the VM, as a temporary copy with `fakephone` as the desktop's shell: it ran as `lkxconnekt`, connected, paired and showed the battery. Inside it, LiteKern X's disk, the Linux homes, `/etc/shadow`, a keyboard device and the screen device couldn't be read. Outside the service the account can list `/var/lib/lkx/home` (the account folders themselves are closed). The saved Wi-Fi and install password files aren't on the VM, so they weren't checked. `systemd-analyze security` gives it 2.2.
+- `test-root.sh`: 60 pass. `test-linux.sh`: 24 pass, and the known failure.
+- The Debian build (`WAYLAND=1`) builds, with `lkx-connektd` as a 32-bit program.
+
+The VM froze twice during testing (its kernel log: a CPU stuck for 902 s, then 27332 s; probably the PC asleep). The first time, 6 desktop checks failed. All passed when run again.
+
+### Not tested
+
+- `install.sh` with these changes: the VM's installed desktop wasn't replaced. So LiteConnekt hasn't run with the real services, or on the VM's real screen.
+- Using the app with a mouse: the tests use keys, including pairing by typed address. Choosing a found device and connecting wasn't tried.
+- Two computers on a real network, including finding each other by beacon: every test ran within one machine. The VM's network (NAT) can't be reached from other computers.
+- The USB image (not rebuilt), and the Eee PC.
+- Anything with a real phone.
+
+### Limits, and to decide in stage 2
+
+- While pairing is open, another device on the network can ask first. You'd see its code, which your phone wouldn't show: say they don't match. It can also keep pairing busy, and a few silent connections can hold up new ones.
+- Pairing belongs to the computer, not to a user. **Decide before stage 2** whose files a paired phone may reach when LiteKern X has several users.

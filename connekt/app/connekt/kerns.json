@@ -1,0 +1,11 @@
+{
+  "name": "LiteConnekt",
+  "icon": "",
+  "entry": "connekt.lkx",
+  "version": "1.0",
+  "order": 6,
+  "width": 640,
+  "height": 420,
+  "min_width": 560,
+  "min_height": 400
+}

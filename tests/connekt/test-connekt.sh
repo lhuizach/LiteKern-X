@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# LiteConnekt's networking, checked: real lkx-connektd processes on this
+# computer's own network (127.0.0.1), each with tests/connekt/fakephone
+# playing its shell, and tests/connekt/attacker as a hostile device.
+# Needs gcc and OpenSSL's development files. Run from anywhere:
+#
+#   bash tests/connekt/test-connekt.sh
+#
+# It uses ports 47911-47924 and a temporary folder.
+set -uo pipefail
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+work=$(mktemp -d)
+pids=()
+cleanup() {
+    for p in "${pids[@]:-}"; do kill "$p" 2>/dev/null; done
+    wait 2>/dev/null
+    rm -rf "$work"
+}
+trap cleanup EXIT
+
+build() {   # NAME SOURCE...
+    local name=$1
+    shift
+    ${CC:-gcc} -std=gnu11 -O2 -g -Wall -Wextra -Werror -I"$repo" "$@" -o "$work/$name" -lssl -lcrypto || exit 1
+}
+c=$repo/connekt
+build lkx-connektd "$c/connektd.c" "$c/tls.c" "$c/pair.c"
+build fakephone "$repo/tests/connekt/fakephone.c"
+build attacker "$repo/tests/connekt/attacker.c" "$c/tls.c" "$c/pair.c"
+
+failures=0 total=0
+check() {   # NAME STATUS
+    total=$((total + 1))
+    if [ "$2" = 0 ]; then
+        echo "PASS  $1"
+    else
+        echo "FAIL  $1"
+        failures=$((failures + 1))
+        for f in "$work"/*.log; do echo "  --- ${f##*/}"; tail -n 15 "$f" | sed 's/^/      /'; done
+    fi
+}
+
+# device NAME FD PORT BEACON-IN BEACON-OUT [fakephone's options]
+device() {
+    local name=$1 fd=$2 port=$3 bin=$4 bout=$5
+    shift 5
+    mkdir -p "$work/$name"
+    [ -p "$work/$name/in" ] || mkfifo "$work/$name/in"
+    eval "exec $fd<>\"$work/$name/in\""
+    "$work/fakephone" "$work/$name/sock" "$@" < "$work/$name/in" >> "$work/$name-shell.log" 2>&1 &
+    pids+=($!)
+    eval "shell_$name=$!"
+    daemon "$name" "$port" "$bin" "$bout"
+}
+daemon() {
+    LKX_CONNEKT_SOCKET=$work/$1/sock LKX_CONNEKT_STATE=$work/$1 LKX_CONNEKT_PORT=$2 \
+        LKX_CONNEKT_BEACON=$3,127.0.0.1,$4 "$work/lkx-connektd" >> "$work/$1-daemon.log" 2>&1 &
+    pids+=($!)
+    eval "daemon_$1=$!"
+}
+
+# wait_for FILE REGEX [SECONDS]: until a line matches. Lines before `mark` don't count.
+declare -A marks
+mark() { local f; for f in "$work"/*.log; do marks[$f]=$(wc -l < "$f"); done; }
+since() { tail -n +$((${marks[$1]:-0} + 1)) "$1"; }
+wait_for() {
+    local f=$1 re=$2 tries=$(( ${3:-12} * 10 ))
+    while [ $tries -gt 0 ]; do
+        since "$f" | grep -Eq -- "$re" && return 0
+        sleep 0.1
+        tries=$((tries - 1))
+    done
+    return 1
+}
+last_code() { since "$1" | sed -n 's/^pair code code=\([0-9]\{6\}\) .*/\1/p' | tail -n 1; }
+
+pc=47911 phone=47912
+device pc 3 $pc 47921 47922 --computer --name "Test PC" --battery -1
+device phone 4 $phone 47922 47921 --name "Test phone" --battery 76
+P=$work/pc-shell.log Q=$work/phone-shell.log
+sleep 1
+mark
+
+(exec 9<>/dev/tcp/127.0.0.1/$phone) 2>/dev/null
+check "nothing listens before it's turned on" $([ $? != 0 ]; echo $?)
+
+echo on >&3; echo on >&4
+wait_for "$P" "^listening 1" && wait_for "$Q" "^listening 1"
+check "turned on, both listen" $?
+
+"$work/attacker" "$work/bad.pem" $phone ask > "$work/attack.log" 2>&1
+check "a request to pair is refused while pairing is closed" $?
+"$work/attacker" "$work/bad.pem" $phone stranger >> "$work/attack.log" 2>&1
+check "a stranger is told nothing, and is dropped" $?
+check "a stranger never counts as connected" $(since "$Q" | grep -q '^link name=Attacker'; [ $? != 0 ]; echo $?)
+
+echo pair >&4
+for what in bad-reveal skip-reveal huge early garbage; do
+    "$work/attacker" "$work/bad.pem" $phone $what >> "$work/attack.log" 2>&1
+    check "refused: $what" $?
+done
+check "no code was shown for a bad reveal or none" $(since "$Q" | grep -q '^pair code'; [ $? != 0 ]; echo $?)
+kill -0 "$daemon_phone" 2>/dev/null
+check "lkx-connektd is still running" $?
+
+# --- someone in the middle ---------------------------------------------------
+echo close >&4; sleep 0.5; mark
+echo pair >&3; echo pair >&4; sleep 0.5
+"$work/attacker" "$work/bad.pem" 47913 middle $phone > "$work/middle.log" 2>&1 &
+pids+=($!)
+middle=$!
+wait_for "$work/middle.log" "waiting" 5
+echo "dial 127.0.0.1 47913" >&3
+wait_for "$P" "^pair code" && wait_for "$Q" "^pair code"
+a=$(last_code "$P") b=$(last_code "$Q")
+check "with someone in the middle, the two codes differ ($a, $b)" $([ -n "$a" ] && [ -n "$b" ] && [ "$a" != "$b" ]; echo $?)
+echo no >&3; echo no >&4
+echo close >&3; echo close >&4
+wait $middle 2>/dev/null
+check "saying no saves nothing" $(grep -q '^saved' "$P" "$Q"; [ $? != 0 ]; echo $?)
+
+# --- pairing properly --------------------------------------------------------
+mark
+echo pair >&3; echo pair >&4
+wait_for "$P" "^found-one name=Test phone .*port=$phone"
+check "the PC finds the phone by its beacon" $?
+echo "dial 127.0.0.1 $phone" >&3
+wait_for "$P" "^pair code" && wait_for "$Q" "^pair code"
+a=$(last_code "$P") b=$(last_code "$Q")
+check "both show the same code ($a, $b)" $([ -n "$a" ] && [ "$a" = "$b" ]; echo $?)
+
+mark
+echo yes >&3
+wait_for "$P" "^pair waiting" 5
+check "one yes isn't enough" $(sleep 1; since "$P" | grep -Eq '^(saved|pair done|link )'; [ $? != 0 ]; echo $?)
+echo yes >&4
+wait_for "$P" "^saved Test phone" && wait_for "$Q" "^saved Test PC"
+check "after both say yes, each saves the other" $?
+wait_for "$P" "^link name=Test phone battery=76" && wait_for "$Q" "^link name=Test PC battery=-1"
+check "both show Connected, with the phone's battery" $?
+mark
+echo close >&3; echo close >&4
+check "closing the pairing screen keeps the connection" $(sleep 6; since "$P" | grep -q '^links 0'; [ $? != 0 ]; echo $?)
+
+mark
+echo "battery 41" >&4
+wait_for "$P" "^link name=Test phone battery=41"
+check "a change of battery arrives" $?
+echo lock >&4
+wait_for "$P" "^link name=Test phone .*locked=1"
+check "so does the phone locking" $?
+check "an idle connection stays up past the silence limit" $(sleep 17; since "$P" | grep -q '^links 0'; [ $? != 0 ]; echo $?)
+
+"$work/attacker" "$work/bad.pem" $phone stranger > "$work/attack.log" 2>&1
+check "a stranger is still refused once something is paired" $?
+
+# --- coming back -------------------------------------------------------------
+mark
+kill "$daemon_phone"; wait "$daemon_phone" 2>/dev/null
+wait_for "$P" "^links 0" 20
+check "the PC notices the phone has gone" $?
+mark
+daemon phone $phone 47922 47921
+wait_for "$P" "^link name=Test phone" 20 && wait_for "$Q" "^link name=Test PC" 20
+check "restarted, they connect again without pairing, with the same identity" $?
+
+mark
+echo off >&4
+wait_for "$P" "^links 0" 20
+check "turned off, the phone disconnects" $?
+(exec 9<>/dev/tcp/127.0.0.1/$phone) 2>/dev/null
+check "and stops listening" $([ $? != 0 ]; echo $?)
+mark
+echo on >&4
+wait_for "$P" "^link name=Test phone" 20
+check "turned on again, they reconnect" $?
+
+mark
+echo forget >&3
+wait_for "$P" "^links 0" 20
+check "forgotten on one side, the connection ends" $?
+check "and doesn't come back" $(sleep 8; since "$Q" | grep -q '^link name=Test PC'; [ $? != 0 ]; echo $?)
+
+mark
+kill "$shell_phone"; wait "$shell_phone" 2>/dev/null
+sleep 2
+(exec 9<>/dev/tcp/127.0.0.1/$phone) 2>/dev/null
+check "without its shell, lkx-connektd stops listening" $([ $? != 0 ]; echo $?)
+
+echo "$total checks, $failures failed"
+[ $failures = 0 ]

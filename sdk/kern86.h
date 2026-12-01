@@ -270,6 +270,12 @@ static inline int k86_deb(struct k86_deb *d)
     return k86_call(SYS_DEB, (uint32_t)d, 0, 0, 0);
 }
 
+/* LiteConnekt, for its own app (kernel/kern86_abi.h, SYS_CONNEKT). */
+static inline int k86_connekt(struct k86_connekt *c)
+{
+    return k86_call(SYS_CONNEKT, (uint32_t)c, 0, 0, 0);
+}
+
 /* zone: an index in kernel/timezones.h. */
 static inline int k86_timezone_set(int zone)
 {

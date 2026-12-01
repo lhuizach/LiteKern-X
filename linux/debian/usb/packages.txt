@@ -3,6 +3,8 @@
 # Starting up
 systemd-sysv udev dbus libpam-systemd linux-image-686-pae initramfs-tools zstd grub-pc plymouth kmod
 # What the desktop is linked to
+# (libssl3: LiteConnekt's network program, lkx-connektd)
+libssl3
 libwlroots10 libwayland-server0 libwayland-client0 libinput10 libevdev2 libxkbcommon0 xkb-data
 libpixman-1-0 libdrm2 libgbm1 libegl1 libgles2 libseat1 libudev1
 libxcb-icccm4 libxcb-composite0 libxcb-render-util0 libxcb-res0

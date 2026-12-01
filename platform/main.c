@@ -37,6 +37,9 @@
 #include "kernel/users.h"
 #include "kernel/wm.h"
 #include "defaults.h"
+#ifdef LKX_CONNEKT
+#include "platform/connekthost.h"
+#endif
 #ifdef LKX_WAYLAND
 #include "platform/debinstall.h"
 #include "platform/linuxuser.h"
@@ -72,11 +75,14 @@ int plat_ready(void)
  * the backend's script, the clock or the screen saver: `ms`). */
 void plat_wait(int ms)
 {
-    struct pollfd fds[1 + 32];
+    struct pollfd fds[1 + 32 + 2];
     int n = 0, bfd = be->fd();
     if (bfd >= 0)
         fds[n++] = (struct pollfd){ bfd, POLLIN, 0 };
     n += lkx_fds(fds + n, 32);
+#ifdef LKX_CONNEKT
+    n += connekthost_fds(fds + n, 2);
+#endif
     int due = be->due_ms(), apps = lkx_next_ms();
     if (due >= 0 && due < ms)
         ms = due;
@@ -160,6 +166,9 @@ void idle_step(int busy)
     screensaver_poll();
     net_poll();
     kmsg_poll();
+#ifdef LKX_CONNEKT
+    connekthost_poll();
+#endif
 #ifdef LKX_WAYLAND
     debinstall_poll();
 #endif
@@ -324,6 +333,9 @@ int main(int argc, char **argv)
     machine_init();
     kmsg_init();
     net_init();
+#ifdef LKX_CONNEKT
+    connekthost_init();
+#endif
     splash_progress(45);
 
     in.kbd = device_find("kbd0");

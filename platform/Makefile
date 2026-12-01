@@ -19,10 +19,16 @@ MAKEFLAGS += -r      # no built-in rules: they'd guess at the .d files
 # libwlroots-dev and wayland-protocols; docs/DEBIAN-PLAN.md stage 2), built
 # apart. Without it none of it is built, as for Buildroot and the tests.
 WAYLAND ?= 0
+# CONNEKT=1: LiteConnekt, the link with LiteKern Go (docs/LITECONNEKT-PLAN.md).
+# On with WAYLAND=1, the Debian build; built apart otherwise. Its network
+# program, lkx-connektd, needs OpenSSL (Debian: libssl-dev). The shell and the
+# app don't: CONNEKTD=0 leaves it out, for tests that build it themselves.
+CONNEKT ?= $(WAYLAND)
+CONNEKTD ?= $(CONNEKT)
 # KEYLOG=1: for tests only, built apart. := so that only the command line sets
 # it, never a stray environment variable.
 KEYLOG := 0
-LBUILD ?= build-linux$(if $(filter 1,$(WAYLAND)),-wayland)$(if $(filter 1,$(KEYLOG)),-keylog)
+LBUILD ?= build-linux$(if $(filter 1,$(WAYLAND)),-wayland)$(if $(filter-out $(WAYLAND),$(CONNEKT)),-connekt$(CONNEKT))$(if $(filter 1,$(KEYLOG)),-keylog)
 KBUILD ?= build
 SELFTEST ?=
 EXTRA_APPS ?=
@@ -59,6 +65,18 @@ ROOT_C := platform/root/lkx-root.c platform/applaunch.c platform/linuxuser.c pla
           platform/rootlink.c platform/debinstall.c platform/rootpass.c platform/net.c kernel/sha256.c
 endif
 
+ifeq ($(CONNEKT),1)
+CFLAGS += -DLKX_CONNEKT
+# Its app is listed by the kerns.json beside it, not from the ramdisk
+# (platform/lkx.c), so the other builds don't have it.
+CONNEKT_APP := connekt/app/connekt
+CONNEKT_OUT := $(LBUILD)/apps/connekt/kerns.json
+ifeq ($(CONNEKTD),1)
+CONNEKT_OUT += $(LBUILD)/lkx-connektd
+CONNEKTD_C := connekt/connektd.c connekt/tls.c connekt/pair.c
+endif
+endif
+
 # The kernel code that comes along unchanged.
 KERNEL_C := appreg apps console cursor deflate desktop driver errno fat32 font gfx icon \
             inflate keymap lockscreen printk ramdisk screen screensaver settings sha256 \
@@ -72,7 +90,7 @@ PLATFORM_C := $(filter-out platform/libk86.c platform/nsfb_lkx.c,$(wildcard plat
 # The apps (phase L2): each apps/<name>/ built as a Linux program,
 # build-linux/apps/<name>/<name>, from its own sources and the SDK, as the
 # kernel build makes apps/<name>/<name>.lkx. lkx-shell runs them.
-APP_DIRS := $(wildcard apps/*) $(EXTRA_APPS)    # EXTRA_APPS: the tests' misbehaving apps
+APP_DIRS := $(wildcard apps/*) $(CONNEKT_APP) $(EXTRA_APPS)    # EXTRA_APPS: the tests' misbehaving apps
 APP_SDK  := $(LBUILD)/sdk/sdk.o $(LBUILD)/platform/libk86.o \
             $(patsubst %,$(LBUILD)/kernel/%.o,gfx widget theme text inflate) $(LBUILD)/gen/uifont.o
 APP_BINS := $(foreach p,$(APP_DIRS),$(LBUILD)/apps/$(notdir $(p))/$(notdir $(p)))
@@ -87,7 +105,7 @@ OBJS := $(patsubst %.c,$(LBUILD)/%.o,$(TEST_C)) \
         $(LBUILD)/gen/vgafont.o $(WL_OBJS)
 
 .PHONY: all run kernel-build clean
-all: $(LBUILD)/lkx-shell $(APP_BINS) $(WL_APPS)
+all: $(LBUILD)/lkx-shell $(APP_BINS) $(WL_APPS) $(CONNEKT_OUT)
 
 define APP_RULE
 $(LBUILD)/apps/$(notdir $(1))/%.o: $(1)/%.c | kernel-build
@@ -144,6 +162,17 @@ $(LBUILD)/wl/image.o: apps/files/image.c | kernel-build
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(WL_OBJS:.o=.d)
+endif
+
+ifeq ($(CONNEKT),1)
+$(LBUILD)/apps/connekt/kerns.json: $(CONNEKT_APP)/kerns.json
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+# As Debian's OpenSSL is built: its 32-bit time_t, so no _TIME_BITS=64.
+$(LBUILD)/lkx-connektd: $(CONNEKTD_C) $(wildcard connekt/*.h)
+	@mkdir -p $(dir $@)
+	$(CC) $(filter-out -D_TIME_BITS=64,$(CFLAGS)) $(LDFLAGS) -o $@ $(CONNEKTD_C) -lssl -lcrypto
 endif
 
 $(LBUILD)/kernel/%.o: kernel/%.c | kernel-build

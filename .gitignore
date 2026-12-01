@@ -7,4 +7,6 @@ build/
 __pycache__/
 build-linux/
 build-linux-wayland/
+build-linux-connekt*/
+build-linux-keylog/
 build-target/

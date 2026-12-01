@@ -17,6 +17,11 @@ OnFailure=@ONFAILURE@ plymouth-quit.service
 Environment=LKX_APPS=@APPS@
 # Shut Down and Restart go to Debian. Not LKX_TARGET: Debian keeps its network.
 Environment=LKX_SYSTEMD=1
+# LiteConnekt: where its network program (litekern-connekt.service) finds the
+# desktop, and the only other account it answers.
+Environment=LKX_CONNEKT_SOCKET=/run/litekern-connekt/host.sock
+Environment=LKX_CONNEKT_USER=lkxconnekt
+ExecStartPre=/usr/bin/install -d -o litekern -g litekern -m 755 /run/litekern-connekt
 # A boot screen, if there is one, lets go of the display, keeping its last
 # picture there until the desktop draws. ("-": fine without Plymouth.)
 ExecStartPre=-/usr/bin/plymouth deactivate

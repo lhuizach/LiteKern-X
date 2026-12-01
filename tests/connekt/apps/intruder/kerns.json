@@ -1,0 +1,9 @@
+{
+  "name": "Intruder",
+  "icon": "",
+  "entry": "intruder.lkx",
+  "version": "1.0",
+  "order": 7,
+  "width": 420,
+  "height": 300
+}

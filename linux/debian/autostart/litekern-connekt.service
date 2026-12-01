@@ -1,0 +1,40 @@
+# LiteConnekt's network program, lkx-connektd (docs/LITECONNEKT-PLAN.md).
+# install.sh fills in the @...@ words and installs this.
+#
+# It is what other devices talk to, so it gets an account of its own and as
+# little else as it can: no capabilities, nothing to write but its identity,
+# and none of LiteKern X's or anyone's files. It does nothing until LiteKern X
+# (litekernx.service) connects it and LiteConnekt is turned on there.
+[Unit]
+Description=LiteConnekt network service
+After=network.target
+
+[Service]
+User=lkxconnekt
+Group=lkxconnekt
+StateDirectory=litekern-connekt
+StateDirectoryMode=0700
+Environment=LKX_CONNEKT_SOCKET=/run/litekern-connekt/host.sock
+Environment=LKX_CONNEKT_STATE=/var/lib/litekern-connekt
+ExecStart=@APPS@/lkx-connektd
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+InaccessiblePaths=-/var/lib/lkx-desktop -/var/lib/lkx -/var/lib/lkx-net -/var/lib/lkx-install
+
+[Install]
+WantedBy=multi-user.target
