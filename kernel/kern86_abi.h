@@ -338,7 +338,9 @@ struct k86_wifi {
 #define K86_CONNEKT_ACCEPT      6   /* the codes match: `id` and `code` as they were shown */
 #define K86_CONNEKT_REJECT      7
 #define K86_CONNEKT_FORGET      8   /* unpair the device `id` */
-/* Those from ON to FORGET need an admin (-EPERM).
+#define K86_CONNEKT_SHARE       13  /* the device `id`: files with it on (`serial` 1) or off (0).
+                                     * Off: none goes, none is taken, and it's told so */
+/* Those from ON to FORGET, and SHARE, need an admin (-EPERM).
  *
  * Files go to and come from a device only while the user who paired it is
  * logged in, with the screen unlocked. One transfer at a time. */
@@ -368,7 +370,8 @@ struct k86_connekt_device {
     uint8_t phone, connected, locked, charging;     /* charging: K86_BATTERY_* */
     uint8_t mine;                       /* paired by whoever's logged in */
     uint8_t files;                      /* a file can be sent to it now */
-    uint8_t unowned, pad;               /* paired before pairings had an owner */
+    uint8_t unowned;                    /* paired before pairings had an owner */
+    uint8_t shared;                     /* its user has files with it switched on (the default) */
     int32_t battery;                    /* 0-100; -1: unknown or none */
 };
 

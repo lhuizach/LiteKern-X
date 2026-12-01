@@ -62,10 +62,11 @@ int main(void)
     }
     int others = 0;
     static const int ops[] = { K86_CONNEKT_ON, K86_CONNEKT_OFF, K86_CONNEKT_PAIR, K86_CONNEKT_ACCEPT,
-                               K86_CONNEKT_FORGET, K86_CONNEKT_TAKE, K86_CONNEKT_DECLINE, K86_CONNEKT_CANCEL };
-    for (int i = 0; i < 8; i++)
+                               K86_CONNEKT_FORGET, K86_CONNEKT_TAKE, K86_CONNEKT_DECLINE, K86_CONNEKT_CANCEL,
+                               K86_CONNEKT_SHARE };
+    for (int i = 0; i < 9; i++)
         others += ask(ops[i], 0, "", "") == -EPERM;
-    k86_logf("probe: %d of 8 other calls refused", others);
+    k86_logf("probe: %d of 9 other calls refused", others);
     k86_logf("probe: their own file %d", ask(K86_CONNEKT_SEND, 0, "/Users/User", "ok.txt"));
     return 0;
 }

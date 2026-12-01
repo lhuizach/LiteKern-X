@@ -61,6 +61,8 @@ static struct ckl_view view;            /* what it last said, made safe */
 static uint32_t pairing_seen, updated;
 /* Who paired host.peers[i]; "" nobody. */
 static char owners[CKL_PEERS][USER_NAME_MAX];
+/* 1: files with host.peers[i] are switched off, by their user (the default is on). */
+static uint8_t files_off[CKL_PEERS];
 /* What the user said yes to: only that may become paired, and theirs. */
 static struct { int on; uint32_t serial; uint8_t fp[CK_FINGERPRINT]; char code[8]; char user[USER_NAME_MAX]; }
     approved;
@@ -157,6 +159,12 @@ static void save(void)
         n += snprintf(text + n, sizeof(text) - (size_t)n, " %s %u %s %s\n",
                       p->kind == CK_KIND_PHONE ? "phone" : "computer", p->port,
                       p->address[0] ? p->address : "-", p->name);
+        if (files_off[i]) {
+            n += snprintf(text + n, sizeof(text) - (size_t)n, "files ");
+            for (int k = 0; k < CK_FINGERPRINT; k++)
+                n += snprintf(text + n, sizeof(text) - (size_t)n, "%02x", p->fingerprint[k]);
+            n += snprintf(text + n, sizeof(text) - (size_t)n, " off\n");
+        }
         if (!owners[i][0])
             continue;
         n += snprintf(text + n, sizeof(text) - (size_t)n, "owner ");
@@ -207,6 +215,13 @@ static void load(void)
             int at = fingerprint_of(hex, fp) ? -1 : peer_at(fp);
             if (at >= 0 && strlen(line + name_at) < USER_NAME_MAX)
                 strcpy(owners[at], line + name_at);
+            continue;
+        }
+        if (sscanf(line, "files %64s off", hex) == 1 && !strcmp(line + strlen(line) - 4, " off")) {
+            uint8_t fp[CK_FINGERPRINT];
+            int at = fingerprint_of(hex, fp) ? -1 : peer_at(fp);
+            if (at >= 0)
+                files_off[at] = 1;
             continue;
         }
         name_at = 0;
@@ -263,7 +278,7 @@ static void post(const struct ckl_msg *m)
 static int may_share(int i)
 {
     const struct user *u = users_get(users_current());
-    return i >= 0 && u && owners[i][0] && !strcmp(owners[i], u->name) && !lockscreen_active();
+    return i >= 0 && u && owners[i][0] && !strcmp(owners[i], u->name) && !files_off[i] && !lockscreen_active();
 }
 
 static void update_shares(void)
@@ -324,6 +339,7 @@ static void add_peer(const struct ckl_pair *p)
     peer->kind = p->kind == CK_KIND_PHONE ? CK_KIND_PHONE : CK_KIND_COMPUTER;
     peer->port = p->port;
     memcpy(owners[at], approved.user, USER_NAME_MAX);
+    files_off[at] = 0;                  /* a new pairing starts as the user left nothing off */
     kprintf("connekt: paired with %s (%s's)\n", peer->name, owners[at]);
     save();
     tell();
@@ -542,6 +558,21 @@ static int file_send(const struct k86_connekt *c)
     return 0;
 }
 
+#ifdef LKX_GO
+/* LiteKern Go: a notification, which opens the app when tapped. A phone in
+ * someone's hands, in a game, shouldn't have a window thrown over it. */
+static void notify_offer(void)
+{
+    for (int i = 0; i < builtin_app_count; i++)
+        if (builtin_apps[i].lkx && !strcmp(builtin_apps[i].lkx, APP_PROGRAM)) {
+            char title[CK_NAME + 16];
+            snprintf(title, sizeof(title), "File from %s", ft.device);
+            desktop_notify(&builtin_apps[i], title, ft.name);
+            return;
+        }
+}
+#endif
+
 /* Another device offers a file: ask the user, if it may come at all. */
 static void file_offered(const struct ckl_transfer *f)
 {
@@ -574,7 +605,11 @@ static void file_offered(const struct ckl_transfer *f)
         verdict(CKL_TAKE, ft.serial, CK_FILE_NO_SPACE, -1);
         file_failed(CK_FILE_NO_SPACE);
     }
+#ifdef LKX_GO
+    notify_offer();
+#else
     desktop_show_app(APP_PROGRAM);
+#endif
 }
 
 static int file_take(const struct k86_connekt *c, int yes)
@@ -832,12 +867,22 @@ void connekthost_init(void)
         daemon_uid = pw->pw_uid;
     else if (user)
         kprintf("connekt: no account %s\n", user);
+    const char *number = getenv("LKX_CONNEKT_UID");         /* or by number, with no passwd entry */
+    if (number && *number)
+        daemon_uid = (uid_t)strtoul(number, NULL, 10);
 
     host.version = CKL_VERSION;
+#ifdef LKX_GO
+    host.kind = CK_KIND_PHONE;
+    const char *name = getenv("LKX_CONNEKT_NAME");
+    if (!name)
+        name = "LiteKern Go";
+#else
     host.kind = CK_KIND_COMPUTER;
     const char *name = getenv("LKX_CONNEKT_NAME");
     if (!name)
         name = "LiteKern X";
+#endif
     ck_clean_name(host.name, name, strlen(name));
     load();
     if (!path) {
@@ -967,6 +1012,7 @@ static void status(struct k86_connekt *c, int is_app)
         const struct user *u = users_get(users_current());
         d->mine = u && owners[i][0] && !strcmp(owners[i], u->name);
         d->unowned = !owners[i][0];
+        d->shared = !files_off[i];
         for (int k = 0; k < view.nlinks && host.enabled; k++)
             if (!memcmp(view.links[k].fingerprint, p->fingerprint, CK_FINGERPRINT)) {
                 d->connected = 1;
@@ -1052,6 +1098,10 @@ int connekthost_call(struct k86_connekt *c, const void *caller)
     const struct app *a = caller;
     int is_app = a && a->lkx && !strcmp(a->lkx, APP_PROGRAM);
     int is_files = a && a->lkx && !strcmp(a->lkx, FILES_PROGRAM);
+#ifdef LKX_GO
+    /* The phone's Gallery sends a picture the same way Files sends a file: STATUS and SEND, judged alike. */
+    is_files |= a && a->lkx && !strcmp(a->lkx, "apps/gallery/gallery.lkx");
+#endif
     if (!is_app && !(is_files && (c->op == K86_CONNEKT_STATUS || c->op == K86_CONNEKT_SEND))) {
         kprintf("connekt: refused %s\n", a && a->name ? a->name : "an unknown app");
         return -EPERM;
@@ -1110,6 +1160,17 @@ int connekthost_call(struct k86_connekt *c, const void *caller)
         case K86_CONNEKT_REJECT:
             err = answer(c, c->op == K86_CONNEKT_ACCEPT);
             break;
+        case K86_CONNEKT_SHARE: {
+            int at = peer_at(c->id);
+            if (at < 0) {
+                err = -ENOENT;
+                break;
+            }
+            files_off[at] = c->serial == 0;
+            kprintf("connekt: files with %s %s\n", host.peers[at].name, files_off[at] ? "off" : "on");
+            save();
+            break;
+        }
         case K86_CONNEKT_FORGET: {
             int at = peer_at(c->id);
             if (at < 0) {
@@ -1120,6 +1181,8 @@ int connekthost_call(struct k86_connekt *c, const void *caller)
             memmove(&host.peers[at], &host.peers[at + 1], (size_t)(host.npeers - at - 1) * sizeof(host.peers[0]));
             memmove(&owners[at], &owners[at + 1], (size_t)(host.npeers - at - 1) * sizeof(owners[0]));
             memset(owners[host.npeers - 1], 0, sizeof(owners[0]));
+            memmove(&files_off[at], &files_off[at + 1], (size_t)(host.npeers - at - 1));
+            files_off[host.npeers - 1] = 0;
             memset(&host.peers[--host.npeers], 0, sizeof(host.peers[0]));
             save();
             break;

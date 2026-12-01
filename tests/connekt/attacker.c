@@ -16,7 +16,7 @@
  *     too-much      more than the size offered
  *     half          hang up half way
  *     huge-offer    over the most a file may be
- *     unasked       data before it was accepted
+ *     unasked       data sent when nothing was on offer
  *     broken        an offer that makes no sense
  *     names         the name given by the environment's FILE_NAME, sent well
  *   attacker KEY PORT middle TARGET
@@ -207,9 +207,9 @@ static int send_badly(SSL *s, const char *what)
         if (next_frame(s, p, &n) != CK_BYE || n < 1 || p[0] != CK_BYE_PROTOCOL)
             die("a broken offer wasn't refused");
     } else if (!strcmp(what, "unasked")) {
-        data(s, 9, good, 100);          /* for nothing: ignored */
+        data(s, 9, other, 100);         /* for nothing, before any offer: ignored */
+        data(s, 9, other, 100);
         offer(s, 9, 100, good, 100, "unasked.bin");
-        data(s, 9, other, 100);         /* before the yes: ignored */
         accepted(s);
         data(s, 9, good, 100);
         result(s, CK_FILE_OK);

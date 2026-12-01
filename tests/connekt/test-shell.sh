@@ -236,7 +236,7 @@ check "a Files that's been taken over can't send what mustn't be shared" \
     '^user: probe: another-users-file refused \(-13\)' '^user: probe: another-user-in-capitals refused \(-13\)' \
     '^user: probe: loose-in-users refused \(-13\)' '^user: probe: a-sign-in-file refused \(-13\)' \
     '^user: probe: another-disk refused \(-13\)' '^user: probe: no-slash refused' '!probe: .* SENT'
-check "nor do anything else that's the LiteConnekt app's" '^user: probe: 8 of 8 other calls refused$' \
+check "nor do anything else that's the LiteConnekt app's" '^user: probe: 9 of 9 other calls refused$' \
     '!^connekt: turned'
 out+=$'\n'$(ls "$work/phone-inbox" | sed 's/^/inbox: /')
 check "while their own file goes" '^user: probe: their own file 0$' '^inbox: ok.txt$' \

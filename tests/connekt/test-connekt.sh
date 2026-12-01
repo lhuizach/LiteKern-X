@@ -328,5 +328,40 @@ sleep 2
 (exec 9<>/dev/tcp/127.0.0.1/$phone) 2>/dev/null
 check "without its shell, lkx-connektd stops listening" $([ $? != 0 ]; echo $?)
 
+# Started as root with an account's number, lkx-connektd becomes that account
+# before it listens (needs root to try).
+if [ "$(id -u)" = 0 ]; then
+    drop=$(mktemp -d /tmp/lkx-drop.XXXXXX)
+    chmod 755 "$drop"
+    umask 000                   # the shell's socket is open to knock on, as the real one is
+    "$work/fakephone" "$drop/sock" --name "Drop test" --practice > "$drop/shell.log" 2>&1 < /dev/null &   # --practice reads no commands
+    pids+=($!)
+    umask 022
+    sleep 0.5
+    LKX_CONNEKT_SOCKET=$drop/sock LKX_CONNEKT_STATE=$drop/state LKX_CONNEKT_PORT=47927 \
+        LKX_CONNEKT_BEACON=47928,127.0.0.1,47929 LKX_CONNEKT_UID=65534 LKX_CONNEKT_GID=65534 \
+        "$work/lkx-connektd" >> "$drop/daemon.log" 2>&1 &
+    dpid=$!
+    pids+=($dpid)
+    sleep 1.5
+    status=$(cat /proc/$dpid/status)
+    cp "$drop/daemon.log" "$work/drop-daemon.log"; cp "$drop/shell.log" "$work/drop-shell.log"
+    check "started as root with an account's number, it becomes that account" \
+        $(grep -q '^Uid:.65534.65534.65534.65534$' <<<"$status" && grep -q '^Gid:.65534.65534.65534.65534$' <<<"$status"; echo $?)
+    check "with no other groups, and no way to gain rights" \
+        $(grep -q '^Groups:.*$' <<<"$status" && [ -z "$(sed -n 's/^Groups:\s*//p' <<<"$status")" ] && grep -q '^NoNewPrivs:.1$' <<<"$status"; echo $?)
+    check "its state is that account's alone" \
+        $([ "$(stat -c '%u %g %a' "$drop/state")" = "65534 65534 700" ] &&
+          [ "$(stat -c '%u %a' "$drop/state/identity.pem")" = "65534 600" ]; echo $?)
+    check "and it works: it reached the shell it was given" $(grep -q 'connected to the shell' "$drop/daemon.log"; echo $?)
+    LKX_CONNEKT_SOCKET=$drop/sock LKX_CONNEKT_STATE=$drop/state2 LKX_CONNEKT_UID=0 LKX_CONNEKT_GID=0 \
+        "$work/lkx-connektd" > "$drop/root.log" 2>&1
+    check "an account number of 0 is refused" $(grep -q "not root's" "$drop/root.log"; echo $?)
+    kill $dpid 2>/dev/null
+    rm -rf "$drop"
+else
+    echo "SKIP  becoming an account of its own (run as root to check)"
+fi
+
 echo "$total checks, $failures failed"
 [ $failures = 0 ]

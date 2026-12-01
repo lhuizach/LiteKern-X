@@ -9,6 +9,11 @@
  *   LKX_CONNEKT_SOCKET   the shell's socket (needed)
  *   LKX_CONNEKT_STATE    a folder for this device's identity (needed)
  *   LKX_CONNEKT_PORT     the TCP port to listen on (CK_PORT)
+ *   LKX_CONNEKT_UID/GID  started as root, it makes LKX_CONNEKT_STATE (readable by
+ *                        that account alone), becomes it and gives up every other
+ *                        right before touching the network. For a system with no
+ *                        service manager to do it (LiteKern Go's phone). The
+ *                        numbers need no entry in /etc/passwd.
  *   LKX_CONNEKT_BEACON   "listen-port,address,port": where beacons are heard
  *                        and sent (CK_BEACON_PORT,255.255.255.255,CK_BEACON_PORT:
  *                        every network this computer is on). For tests.
@@ -23,6 +28,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -34,6 +40,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -1462,6 +1469,27 @@ int main(void)
     }
     char path[512];
     snprintf(path, sizeof(path), "%s/identity.pem", state);
+    const char *uid_text = getenv("LKX_CONNEKT_UID"), *gid_text = getenv("LKX_CONNEKT_GID");
+    if (geteuid() == 0 && uid_text && gid_text) {
+        unsigned long uid = strtoul(uid_text, NULL, 10), gid = strtoul(gid_text, NULL, 10);
+        if (!uid || !gid || uid > 0xfffffffeUL || gid > 0xfffffffeUL) {
+            say("LKX_CONNEKT_UID and LKX_CONNEKT_GID must be an account's, not root's");
+            return 2;
+        }
+        if ((mkdir(state, 0700) && errno != EEXIST) || chown(state, (uid_t)uid, (gid_t)gid) ||
+            chmod(state, 0700) || (chown(path, (uid_t)uid, (gid_t)gid) && errno != ENOENT)) {
+            say("can't make %s for that account: %s", state, strerror(errno));
+            return 2;
+        }
+        /* The groups, then the group, then the user: in that order, or the
+         * rights to change the first two are already gone. */
+        if (setgroups(0, NULL) || setgid((gid_t)gid) || setuid((uid_t)uid) || !setuid(0)) {
+            say("can't become account %lu", uid);
+            return 2;
+        }
+        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        say("running as account %lu", uid);
+    }
     if (ck_identity_open(&me, path) || !(tls = ck_tls_context(&me))) {
         say("can't use the identity in %s", path);
         return 1;
