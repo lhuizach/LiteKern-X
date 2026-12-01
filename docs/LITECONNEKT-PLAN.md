@@ -185,4 +185,6 @@ The owner paired with the practice phone in the VM, restarted, and the connectio
 
 **Tested:** `test-connekt.sh`, 37 checks, three runs in WSL and one in the Debian VM, all pass; among them a restart of the other device, and each side losing the other's address. `test-shell.sh`, 20 checks, all pass in the VM, now with the mouse too: choosing the card, a row under it, and a found device. `test-linux.sh`: 24 pass, and the known failure.
 
-**Not yet:** installed in the VM, or tried across a real restart of it.
+**Installed in the VM** (1 Dec): both services ran the new build, the disk was kept, and the desktop logged `on, 1 paired` (the old practice phone, which is gone: forget it). A practice phone now runs there as `lkx-practice-phone` and `lkx-practice-net` (port 47952), starting with the VM and keeping what's paired. It says yes to any pairing, which is only safe because nothing outside the VM can reach it. To remove it: `systemctl disable --now lkx-practice-phone lkx-practice-net`, then delete the two units, `/usr/local/lib/lkx-practice` and `/var/lib/lkx-practice`.
+
+**Not yet:** pairing with it, or a real restart of the VM after that.
