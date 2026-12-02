@@ -246,3 +246,7 @@ The VM froze again during this work (a CPU stuck for 281 s).
 The existing pairings have no owner, so no files go until the device is forgotten and paired again. To go back: stop `litekernx` and `litekern-connekt`, copy `/root/litekernx-lib.before-stage2` over `/usr/local/lib/litekernx`, and start them. The disk from before is `/var/lib/lkx-desktop/disk.img.before-stage2` (root only: putting it back loses what was saved since).
 
 The owner tried it by hand in the VM (1 Dec 2026): paired again with the practice phone, sent a file from Files, and the copy sent back arrived and was saved. It worked.
+
+## The phone and the Eee PC (2026-12-02)
+
+LiteKern Go's side is on its `connekt` branch (see its `docs/LITECONNEKT.md`); the shared code is copied from here by its `tools/sync-connekt.sh`. The phone got the new system over Wi-Fi, and the Eee PC image was built with `linux/debian/usb/make-image.sh` (the whole script, in the VM), checked in a fresh VM, and flashed by the owner. **The owner reports it all worked**: pairing the phone with the Eee PC and what followed. Known: on the phone, pairings last only until a restart unless its extras area is mounted.
